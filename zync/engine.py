@@ -1,0 +1,295 @@
+import fcntl
+import json
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from datetime import date, datetime
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+from zoneinfo import ZoneInfo
+
+import requests
+
+from .source import UTC, Problem, bounds, digest, events, origin
+
+HOME = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "zync"
+DEFAULT = dict(
+    url="",
+    user="",
+    password="",
+    selected=[],
+    calendars={},
+    client="",
+    secret="",
+    refresh="",
+    target="",
+    zone="UTC",
+    past=7,
+    future=30,
+    interval=15,
+    days=list(range(7)),
+    start="00:00",
+    stop="00:00",
+    enabled=False,
+    title=True,
+    description=False,
+    location=False,
+    link=False,
+    organizer=False,
+    guests=False,
+    skipDeclined=False,
+    allDay=True,
+    availability=True,
+    private="busy",
+    prefix="",
+    exclude="",
+    reminder=-1,
+    remove=False,
+)
+API = "https://www.googleapis.com/calendar/v3/calendars"
+TOKEN = "https://oauth2.googleapis.com/token"
+
+
+def init():
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    HOME.chmod(0o700)
+    db = sqlite3.connect(HOME / "state.db", isolation_level=None)
+    db.executescript("""CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY,v TEXT);
+    CREATE TABLE IF NOT EXISTS mapping(k TEXT PRIMARY KEY,id TEXT,etag TEXT,hash TEXT);
+    CREATE TABLE IF NOT EXISTS history(at INTEGER, message TEXT);""")
+    return db
+
+
+@contextmanager
+def locked():
+    with closing(init()) as db, open(HOME / "operation", "a") as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem("Another operation is running. Try again shortly.")
+        yield db
+
+
+def load(db):
+    row = db.execute("select v from state where k='config'").fetchone()
+    return DEFAULT | (json.loads(row[0]) if row else {})
+
+
+def save(db, c):
+    db.execute("insert or replace into state values('config',?)", (json.dumps(c),))
+
+
+def validate(c):
+    for k, v in DEFAULT.items():
+        if type(c[k]) != type(v):
+            raise Problem("Invalid setting " + k)
+    for k, low, high in [
+        ("interval", 1, 1440),
+        ("past", 0, 365),
+        ("future", 0, 730),
+        ("reminder", -1, 40320),
+    ]:
+        if not low <= c[k] <= high:
+            raise Problem(f"{k} must be between {low} and {high}.")
+    if (
+        c["private"] not in ["busy", "skip", "copy"]
+        or not c["days"]
+        or not all(type(d) == int and d in range(7) for d in c["days"])
+    ):
+        raise Problem("Select valid privacy settings and weekdays.")
+    try:
+        ZoneInfo(c["zone"])
+        for key in ["start", "stop"]:
+            if datetime.strptime(c[key], "%H:%M").strftime("%H:%M") != c[key]:
+                raise ValueError
+    except (ValueError, KeyError):
+        raise Problem("Check time zone and schedule hours.")
+    c["url"] = c["url"].strip().rstrip("/")
+    if c["url"]:
+        origin(c["url"])
+        if urlsplit(c["url"]).path:
+            raise Problem("Remove the path from the server URL.")
+    if any(x not in c["calendars"] for x in c["selected"]):
+        raise Problem("Discover calendars again.")
+    if c["enabled"] and not (c["target"] and c["selected"]):
+        raise Problem("Connect both calendars before enabling the schedule.")
+
+
+def scheduled(c, now):
+    local = now.astimezone(ZoneInfo(c["zone"]))
+    a, b = c["start"], c["stop"]
+    t = local.strftime("%H:%M")
+    day = local.weekday()
+    if a > b and t < b:
+        day = (day - 1) % 7
+    return (
+        c["enabled"]
+        and day in c["days"]
+        and (a == b or (a <= t < b if a < b else t >= a or t < b))
+    )
+
+
+def token(c, **fields):
+    r = requests.post(
+        TOKEN,
+        data=dict(client_id=c["client"], client_secret=c["secret"], **fields),
+        timeout=25,
+        allow_redirects=False,
+    )
+    if r.status_code != 200:
+        raise Problem(
+            f"Google authorization failed ({r.status_code}). Reconnect Google."
+        )
+    return r.json()
+
+
+def google(access, method, path="", body=None, params=None, etag=None):
+    headers = {"Authorization": "Bearer " + access}
+    if etag:
+        headers["If-Match"] = etag
+    r = requests.request(
+        method,
+        API + path,
+        headers=headers,
+        json=body,
+        params=params,
+        timeout=30,
+        allow_redirects=False,
+    )
+    if r.status_code == 204:
+        return {}
+    if r.status_code not in (200, 201):
+        raise Problem(
+            f"Google returned HTTP {r.status_code}. Check permissions, quota and concurrent edits. Retry after reviewing history."
+        )
+    return r.json()
+
+
+def in_window(item, lo, hi):
+    t = item.get("start", {})
+    if "date" in t:
+        return lo.date() <= date.fromisoformat(t["date"]) < hi.date()
+    return "dateTime" in t and lo <= datetime.fromisoformat(t["dateTime"]) < hi
+
+
+def sync(db, c, dry=False):
+    if not c["target"]:
+        raise Problem("Connect Google first.")
+    lo, hi = bounds(c, datetime.now(UTC))
+    desired = events(c, lo, hi)
+    access = token(c, grant_type="refresh_token", refresh_token=c["refresh"])[
+        "access_token"
+    ]
+    path = "/" + quote(c["target"], safe="") + "/events"
+    scope = digest(c["target"], c["user"], c["url"])
+    current = {}
+    params = dict(maxResults=2500, privateExtendedProperty="zyncScope=" + scope)
+    while True:
+        page = google(access, "GET", path, params=params)
+        for item in page["items"]:
+            meta = item.get("extendedProperties", {}).get("private", {})
+            if meta.get("zyncScope") != scope or not meta.get("zyncKey"):
+                continue
+            k = meta["zyncKey"]
+            if k in current:
+                raise Problem("Duplicate managed IDs. Review the Google calendar.")
+            current[k] = item
+        if not page.get("nextPageToken"):
+            break
+        params["pageToken"] = page["nextPageToken"]
+    counts = dict(created=0, updated=0, unchanged=0, conflicts=0, removed=0)
+    actions = []
+    selected = {digest(u) for u in c["selected"]}
+    for key in sorted(set(desired) | set(current)):
+        if key[:64] not in selected:
+            continue
+        obj = current.get(key)
+        body = desired.get(key)
+        mk = digest(scope, key)
+        row = db.execute("select id,etag,hash from mapping where k=?", (mk,)).fetchone()
+        if obj:
+            if (
+                not row
+                or row[0] != obj["id"]
+                or not obj.get("etag")
+                or (row[1] and row[1] != obj["etag"])
+                or obj.get("attendees")
+                or obj.get("recurrence")
+            ):
+                counts["conflicts"] += 1
+                continue
+            if not row[1]:
+                if obj["extendedProperties"]["private"].get("zyncHash") == row[2]:
+                    if not dry:
+                        db.execute(
+                            "update mapping set etag=? where k=?", (obj["etag"], mk)
+                        )
+                counts["conflicts"] += 1
+                continue
+            if not body:
+                if not c["remove"] or not in_window(obj, lo, hi):
+                    continue
+                op = "removed"
+            elif digest(body) == row[2]:
+                counts["unchanged"] += 1
+                continue
+            else:
+                op = "updated"
+        elif row and row[1]:
+            counts["conflicts"] += 1
+            continue
+        else:
+            op = "created"
+        counts[op] += 1
+        actions.append((op, key, mk, row, obj, body))
+    n = counts["removed"]
+    if n and (n > 5 or not desired or n * 4 > len(desired) + n):
+        raise Problem(
+            f"Safety stop for {n} deletions. Disable removal or review source filters."
+        )
+    if not dry:
+        for op, key, mk, row, obj, body in actions:
+            eid = row[0] if row else secrets.token_hex(16)
+            dest = path + "/" + eid
+            opts = {"sendUpdates": "none"}
+            if op == "removed":
+                google(access, "DELETE", dest, params=opts, etag=obj["etag"])
+                db.execute("delete from mapping where k=?", (mk,))
+                continue
+            h = digest(body)
+            payload = body | dict(
+                extendedProperties={
+                    "private": dict(zyncKey=key, zyncScope=scope, zyncHash=h)
+                }
+            )
+            if op == "created":
+                db.execute(
+                    "insert or replace into mapping values(?,?,NULL,?)", (mk, eid, h)
+                )
+                out = google(access, "POST", path, payload | {"id": eid}, opts)
+            else:
+                out = google(access, "PATCH", dest, payload, opts, obj["etag"])
+            db.execute(
+                "insert or replace into mapping values(?,?,?,?)",
+                (mk, eid, out["etag"], h),
+            )
+    return ("Preview · " if dry else "Sync · ") + ", ".join(
+        f"{v} {k}" for k, v in counts.items()
+    )
+
+
+def run(db, c, dry=False):
+    msg = "Sync interrupted. Retry to reconcile partial changes."
+    try:
+        msg = sync(db, c, dry)
+        return msg
+    except Problem as ex:
+        msg = str(ex)
+        raise
+    finally:
+        db.execute("insert into history values(?,?)", (int(time.time()), msg))
+        db.execute(
+            "delete from history where rowid not in (select rowid from history order by rowid desc limit 200)"
+        )

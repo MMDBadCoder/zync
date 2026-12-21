@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Zync · Calendar sync</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <h1><b>↯</b> Zync</h1>
+      <nav>
+        <button data-page="Calendar">▦ &nbsp; Calendar</button>
+        <button data-page="Connections">◎ &nbsp; Connections</button>
+        <button data-page="Schedule">◷ &nbsp; Schedule</button>
+        <button data-page="Fields">☷ &nbsp; Event fields</button>
+        <button data-page="History">↺ &nbsp; History</button>
+      </nav>
+      <footer>
+        ● &nbsp; Local dashboard<br />
+        Zync &nbsp; / &nbsp; v0.1.0
+      </footer>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <small>ZIMBRA &nbsp; → &nbsp; GOOGLE CALENDAR</small>
+          <h2 id="heading">Calendar</h2>
+        </div>
+        <div class="row">
+          <button data-act="dry">Dry run</button
+          ><button class="primary" data-act="sync">↻ &nbsp; Sync now</button>
+        </div>
+      </header>
+      <div id="notice" role="status"></div>
+      <div class="stats">
+        <div>Zimbra<strong id="source"></strong></div>
+        <div>Google Calendar<strong id="google"></strong></div>
+        <div>Auto sync<strong id="auto"></strong></div>
+      </div>
+      <section id="Calendar">
+        <div id="intro" class="row">
+          <div>
+            <h3>Bring your calendars together</h3>
+            Connect Zimbra to preview events before copying them to Google.
+          </div>
+          <button data-page="Connections">Set up connections →</button>
+        </div>
+        <article>
+          <div class="row">
+            <h3 id="month"></h3>
+            <button id="back" aria-label="Previous month">‹</button
+            ><button id="today">Today</button
+            ><button id="next" aria-label="Next month">›</button
+            ><button data-act="preview">Load preview</button>
+          </div>
+          <p id="info">
+            Load a preview to see events in your saved sync window.
+          </p>
+          <div id="grid"></div>
+          <div id="agenda"></div>
+        </article>
+      </section>
+      <section id="Connections" hidden>
+        <article>
+          <h3>Zimbra account</h3>
+          <p>
+            Use your server origin and full email address. Testing saves the
+            connection.
+          </p>
+          <div class="fields">
+            <label
+              >Server URL<input
+                type="url"
+                id="url"
+                placeholder="https://mail.example.org" /></label
+            ><label>Username<input id="user" autocomplete="username" /></label
+            ><label
+              >Password or app password<input
+                id="password"
+                type="password"
+                autocomplete="new-password"
+            /></label>
+          </div>
+          <button data-act="discover">Test & discover calendars</button>
+          <div id="choices"></div>
+          <button class="primary" data-act="save">Save selection</button>
+        </article>
+        <article>
+          <h3>Google Calendar</h3>
+          <p>
+            Enable Calendar API in Google Cloud and create a Desktop OAuth
+            client. Zync creates a separate “Zync · Zimbra” calendar. Your
+            existing calendars stay separate.
+          </p>
+          <label
+            >Import Desktop client JSON<input
+              type="file"
+              id="file"
+              accept=".json"
+          /></label>
+          <div class="fields">
+            <label>Client ID<input id="client" /></label
+            ><label
+              >Client secret<input
+                id="secret"
+                type="password"
+                autocomplete="new-password"
+            /></label>
+          </div>
+          <button class="primary" data-act="connect">Connect Google →</button>
+          <button data-act="disconnect">Forget Google connection</button>
+          <p>
+            Credentials are stored locally in a private, unencrypted SQLite
+            database. Forgetting the connection leaves the Google calendar
+            intact.
+          </p>
+        </article>
+      </section>
+      <section id="Schedule" hidden>
+        <article>
+          <h3>Automatic sync</h3>
+          <p>
+            Keep Zync running or use <code>zync enable</code> for a background
+            service.
+          </p>
+          <label
+            ><input type="checkbox" id="enabled" /> Enable scheduled sync</label
+          >
+          <div class="fields">
+            <label
+              >Interval in minutes<input
+                id="interval"
+                type="number"
+                min="1"
+                max="1440" /></label
+            ><label>Time zone (IANA)<input id="zone" list="zones" /></label
+            ><datalist id="zones"></datalist>
+            <label>Start time<input id="start" type="time" /></label
+            ><label>Stop time<input id="stop" type="time" /></label>
+            <label
+              >Days before today<input id="past" type="number" min="0" /></label
+            ><label
+              >Days after today<input id="future" type="number" min="0"
+            /></label>
+          </div>
+          <p>
+            Equal times allow the whole day. An overnight window starts on the
+            selected day.
+          </p>
+          <div id="days" class="row"></div>
+          <button class="primary" data-act="save">Save schedule</button>
+        </article>
+      </section>
+      <section id="Fields" hidden>
+        <article>
+          <h3>What to copy</h3>
+          <p>
+            Dates and times are always copied. Zync never sends invitations.
+            Each occurrence becomes a separate private event.
+          </p>
+          <div id="toggles" class="fields"></div>
+          <div class="fields">
+            <label
+              >Private and confidential events<select id="private">
+                <option value="busy">Show as Busy</option>
+                <option value="skip">Skip</option>
+                <option value="copy">Copy selected fields</option>
+              </select></label
+            >
+            <label>Title prefix<input id="prefix" /></label
+            ><label>Exclude titles containing<input id="exclude" /></label>
+            <label
+              >Popup minutes before (−1 disables)<input
+                type="number"
+                id="reminder"
+                min="-1"
+            /></label>
+          </div>
+          <label
+            ><input id="remove" type="checkbox" /> Remove missing managed
+            copies</label
+          >
+          <p>
+            Includes cancellations and filtered events within the window. Large
+            deletions are blocked. Google edits are preserved as conflicts.
+          </p>
+          <button class="primary" data-act="save">Save event fields</button>
+        </article>
+      </section>
+      <section id="History" hidden>
+        <article>
+          <h3>Recent syncs</h3>
+          <p>Times shown in your browser’s local time zone.</p>
+          <div id="history"></div>
+          <button data-act="state">Refresh</button>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>
