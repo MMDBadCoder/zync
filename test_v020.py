@@ -133,12 +133,12 @@ def test_week(monkeypatch, tmp_path, focus, first):
 
     monkeypatch.setattr(w, "events", events)
     r = (
-        w.app_for(8787, "key")
+        w.app_for(8787)
         .test_client()
         .post(
             "/api/preview",
             base_url="http://127.0.0.1:8787",
-            headers={"X-Zync": "key"},
+            headers={"X-Zync": "dashboard"},
             json={"date": focus},
         )
     )

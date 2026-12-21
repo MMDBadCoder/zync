@@ -317,7 +317,7 @@ def test_redaction():
 
 @pytest.fixture
 def client(db):
-    app = w.app_for(8787, "key")
+    app = w.app_for(8787)
     app.config["SERVER_NAME"] = "127.0.0.1:8787"
     return app.test_client()
 
@@ -327,8 +327,8 @@ def client(db):
     [
         {},
         {"X-Zync": "bad"},
-        {"X-Zync": "key", "Origin": "https://other"},
-        {"X-Zync": "key", "Host": "other"},
+        {"X-Zync": "dashboard", "Origin": "https://other"},
+        {"X-Zync": "dashboard", "Host": "other"},
     ],
 )
 def test_guard(client, headers):
@@ -337,7 +337,7 @@ def test_guard(client, headers):
 
 def test_api(client, monkeypatch):
     monkeypatch.setattr(w, "discover", lambda c: {URL: "Work"})
-    r = client.post("/api/discover", json=C, headers={"X-Zync": "key"})
+    r = client.post("/api/discover", json=C, headers={"X-Zync": "dashboard"})
     assert (
         r.status_code == 200
         and r.json["config"]["calendars"] == {URL: "Work"}
@@ -349,7 +349,7 @@ def test_oauth(client, monkeypatch):
     r = client.post(
         "/api/connect",
         json=dict(client="example", secret="s"),
-        headers={"X-Zync": "key"},
+        headers={"X-Zync": "dashboard"},
     )
     query = parse_qs(urlsplit(r.json["redirect"]).query)
     assert query["code_challenge_method"] == ["S256"]
@@ -498,3 +498,216 @@ def test_google_unknown(monkeypatch, payload):
     with pytest.raises(s.Problem) as ex:
         g.google(C, "secret", "PATCH", "/private/events/private")
     assert "update event" in str(ex.value) and "private" not in str(ex.value)
+
+
+@pytest.mark.parametrize(
+    "text,words,result",
+    [
+        ("Top Secret case", ["secret"], "Top ****** case"),
+        ("ababa", ["aba"], "*****"),
+        ("Trade secret", ["trade sec", "secret"], "************"),
+        ("پروژه امن", ["امن"], "پروژه ***"),
+        ("Straße", ["STRASSE"], "******"),
+        ("x.y xy", ["x.y"], "*** xy"),
+        ("1+2", ["+"], "1*2"),
+        ("🗓hi", ["🗓"], "*hi"),
+        ("", [], ""),
+    ],
+)
+def test_mask_words(text, words, result):
+    assert s.mask_words(text, words) == result
+
+
+def test_mask_before_sync():
+    base = convert()
+    key, body = convert(
+        words=["meet", "secret", "room", "someone", "work"],
+        guests=True,
+        prefix="Work ",
+        description=True,
+        location=True,
+    )
+    assert key == base[0]
+    assert body["summary"] == "**** ****ing"
+    assert body["location"] == "****"
+    assert body["description"] == "******\nAttendees: *******@example.org"
+
+
+def test_dictionary(client, db):
+    hdr = {"X-Zync": "dashboard"}
+    assert client.post(
+        "/api/words", headers=hdr, json={"words": [" finance ", "Finance"]}
+    ).json["config"]["words"] == ["Finance"]
+    assert client.post("/api/save", headers=hdr, json={"words": []}).json["config"][
+        "words"
+    ] == ["Finance"]
+    for bad in [[" "], ["abc"] * 257, [1], "secret"]:
+        assert (
+            client.post("/api/words", headers=hdr, json={"words": bad}).status_code
+            == 400
+        )
+    assert g.load(db)["words"] == ["Finance"]
+
+
+def test_cleanup_window(db, scenario):
+    run, src, remote, writes, c = scenario
+    run()
+    c.update(enabled=True, selected=[], words=["Test"])
+    items = list(remote.values())[1:]
+    items[0]["start"] = {"date": "2000-01-01"}
+    items[1]["start"] = {"date": "2099-01-01"}
+    items[2]["etag"] = "modified"
+    items[3]["attendees"] = [{"email": "a@example.com"}]
+    signature, plan = g.cleanup(db, c)
+    assert len(plan["details"]) == 1 and plan["details"][0].endswith("****")
+    assert plan["count"] == 1 and plan["skipped"] == 2 and "DELETE" not in writes
+    assert "1 of 1" in g.cleanup(db, c, signature)
+    assert "personal" in remote and len(remote) == 5 and not g.load(db)["enabled"]
+    assert db.execute("select count(*) from mapping").fetchone()[0] == 4
+
+
+def test_cleanup_changed(db, scenario):
+    run, src, remote, writes, c = scenario
+    run()
+    signature, _ = g.cleanup(db, c)
+    list(remote.values())[2]["etag"] = "new"
+    with pytest.raises(s.Problem, match="changed"):
+        g.cleanup(db, c, signature)
+    assert "DELETE" not in writes
+
+
+def test_cleanup_ticket(db, scenario, client):
+    run, src, remote, writes, c = scenario
+    run()
+    g.save(db, c)
+
+    def call(action, **values):
+        return client.post(
+            "/api/" + action, json=values, headers={"X-Zync": "dashboard"}
+        )
+
+    assert call("cleanup").status_code == 400
+    plan = call("review").json["cleanup"]
+    assert plan["count"] == 5 and "DELETE" not in writes
+    assert call("cleanup", ticket=plan["ticket"]).status_code == 200
+    assert call("cleanup", ticket=plan["ticket"]).status_code == 400
+    assert list(remote) == ["personal"]
+    assert "5 created" in run() and "5 unchanged" in run()
+
+
+def test_cleanup_partial(db, scenario, monkeypatch):
+    run, src, remote, writes, c = scenario
+    run()
+    c["enabled"] = True
+    original = g.google
+
+    def flaky(*args, **kwargs):
+        if args[2] == "DELETE" and "DELETE" in writes:
+            raise s.Problem("changed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(g, "google", flaky)
+    signature, _ = g.cleanup(db, c)
+    with pytest.raises(s.Problem):
+        g.cleanup(db, c, signature)
+    assert not g.load(db)["enabled"]
+    assert g.cleanup(db, c)[1]["count"] == 4
+    assert (
+        "1 of 5"
+        in db.execute("select message from history order by rowid desc").fetchone()[0]
+    )
+
+
+def test_cleanup_no_matching_metadata(db, scenario):
+    run, src, remote, writes, c = scenario
+    run()
+    for obj in list(remote.values())[1:]:
+        obj["extendedProperties"]["private"]["zyncHash"] = "wrong"
+    assert g.cleanup(db, c)[1]["count"] == 0
+    assert "5 conflicts" in run()
+
+
+@pytest.mark.parametrize(
+    "env,skip,expected",
+    [
+        ({}, False, False),
+        ({"DISPLAY": ":1"}, False, True),
+        ({"WAYLAND_DISPLAY": "wayland-0"}, False, True),
+        ({"DISPLAY": ":1"}, True, False),
+    ],
+)
+def test_browser(env, skip, expected, monkeypatch):
+    from zync import cli
+
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "INVOCATION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd))
+    cli.announce("http://127.0.0.1:8787/", skip)
+    assert bool(calls) == expected
+
+
+def test_no_key(client):
+    assert client.get("/").status_code == 200
+    assert (
+        client.post(
+            "/api/state",
+            headers={"X-Zync": "dashboard", "Origin": "http://127.0.0.1:8787"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/state",
+            headers={"X-Zync": "dashboard", "Origin": "https://example.com"},
+        ).status_code
+        == 403
+    )
+
+
+def test_worker_lock(db):
+    import fcntl
+
+    assert not g.worker_active()
+    with (g.HOME / "worker").open("a") as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert g.worker_active()
+    assert not g.worker_active()
+
+
+def test_worker_without_dashboard(db, monkeypatch):
+    from zync import cli
+
+    calls = []
+    g.save(db, C | dict(enabled=True, target="demo"))
+    monkeypatch.setattr(cli, "run", lambda db, c: calls.append(c["target"]))
+    monkeypatch.setattr(
+        cli.time, "sleep", lambda delay: (_ for _ in ()).throw(KeyboardInterrupt)
+    )
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            cli.scheduler()
+    assert calls == ["demo"]
+
+
+def test_enable_installs_worker(tmp_path, monkeypatch):
+    from zync import cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cli.sys, "argv", ["zync", "enable", "--linger"])
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd, **kwargs: calls.append(cmd))
+    before = cli.os.umask(0o077)
+    try:
+        cli.main()
+    finally:
+        cli.os.umask(before)
+    assert (
+        "zync.cli worker"
+        in (tmp_path / ".config/systemd/user/zync.service").read_text()
+    )
+    assert calls[0] == ["loginctl", "enable-linger"]
+    assert calls[-1] == ["systemctl", "--user", "restart", "zync.service"]

@@ -7,10 +7,59 @@ const node = (tag, text, cls = "") => {
   n.className = cls;
   return n;
 };
-if (location.hash) {
-  sessionStorage.zync = location.hash.slice(1);
-  history.replaceState(null, "", "/");
+if (location.hash) history.replaceState(null, "", "/");
+let dictionary = [],
+  ticket = null;
+function drawWords() {
+  const list = $("dictionary");
+  list.replaceChildren();
+  if (!dictionary.length) list.append(node("p", "No words saved yet."));
+  dictionary.forEach((word, index) => {
+    const row = node("div", "", "wordRow"),
+      text = node("span", word),
+      button = node("button", "Remove");
+    text.dir = "auto";
+    button.onclick = () => {
+      dictionary.splice(index, 1);
+      dirty = true;
+      drawWords();
+    };
+    row.append(text, node("code", "*".repeat([...word].length)), button);
+    list.append(row);
+  });
 }
+function addWord() {
+  const value = $("newWord").value.trim();
+  if (!value) return;
+  if (!dictionary.includes(value)) dictionary.push(value);
+  $("newWord").value = "";
+  dirty = true;
+  drawWords();
+}
+$("addWord").onclick = addWord;
+$("newWord").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.isComposing) addWord();
+};
+$("cancelCleanup").onclick = () => $("reviewBox").close();
+$("confirmCleanup").onclick = () => {
+  $("reviewBox").close();
+  api("cleanup");
+};
+function showWindow() {
+  try {
+    const today = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: $("zone").value,
+    }).format(new Date());
+    $("windowLabel").textContent =
+      shift(today, -$("past").valueAsNumber) +
+      " through " +
+      shift(today, $("future").valueAsNumber) +
+      " · inclusive";
+  } catch {
+    $("windowLabel").textContent = "Check dates and time zone.";
+  }
+}
+for (const id of ["past", "future", "zone"]) $(id).oninput = showWindow;
 let config,
   events = [],
   mode = "week",
@@ -46,17 +95,33 @@ Object.entries(opts).forEach(([k, v]) => check("toggles", k, v, k));
 for (let z of Intl.supportedValuesOf?.("timeZone") || [])
   $("zones").append(node("option", z));
 function page(name) {
+  if (dirty && (name === "Words" || !$("Words").hidden)) {
+    $("notice").textContent = "Save your changes before switching pages.";
+    return;
+  }
   all("section").forEach((s) => (s.hidden = s.id !== name));
   all("nav button").forEach((b) =>
     b.classList.toggle("active", b.dataset.page === name),
   );
-  $("heading").textContent = name === "Fields" ? "Event fields" : name;
+  $("heading").textContent =
+    name === "Fields"
+      ? "Event fields"
+      : name === "Words"
+        ? "Secure words"
+        : name;
   if (name === "Calendar" && config && config.selected.length && !dirty)
     navigate(chosen);
   window.scrollTo(0, 0);
 }
 all("[data-page]").forEach((b) => (b.onclick = () => page(b.dataset.page)));
-function fill(c) {
+function fill(c, worker) {
+  dictionary = [...c.words];
+  $("newWord").value = "";
+  drawWords();
+  $("worker").textContent = worker
+    ? "Background worker running · " + c.zone
+    : "Background worker stopped · " + c.zone;
+
   config = c;
   for (const [k, v] of Object.entries(c)) {
     let el = $(k);
@@ -85,7 +150,12 @@ function fill(c) {
     ? c.selected.length + " of " + Object.keys(c.calendars).length + " selected"
     : "Not connected";
   $("google").textContent = c.target ? "Connected" : "Not connected";
-  $("auto").textContent = c.enabled ? "Every " + c.interval + " min" : "Off";
+  $("auto").textContent = c.enabled
+    ? worker
+      ? "Every " + c.interval + " min"
+      : "Worker stopped"
+    : "Off";
+  showWindow();
   $("intro").hidden = !!c.selected.length;
   dirty = false;
 }
@@ -368,7 +438,7 @@ $("file").onchange = async () => {
 };
 document.oninput = () => (dirty = true);
 async function api(action) {
-  let saving = ["save", "discover", "connect"].includes(action);
+  let saving = ["save", "discover", "connect", "words"].includes(action);
   if (dirty && !saving) {
     $("notice").textContent = "Save your changes first.";
     return;
@@ -387,7 +457,17 @@ async function api(action) {
     return;
   if (busy) return;
   busy = true;
-  let body = saving ? values() : action === "preview" ? { date: chosen } : {};
+  if (action === "words") addWord();
+  let body =
+    action === "words"
+      ? { words: dictionary }
+      : action === "cleanup"
+        ? { ticket }
+        : saving
+          ? values()
+          : action === "preview"
+            ? { date: chosen }
+            : {};
   all("button,input,select").forEach((b) => (b.disabled = true));
   $("notice").textContent = "Working…";
   try {
@@ -395,19 +475,40 @@ async function api(action) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Zync": sessionStorage.zync || "",
+        "X-Zync": "dashboard",
       },
       body: JSON.stringify(body),
     });
     if (response.status === 403)
-      throw Error("Open the private URL printed by zync dashboard.");
+      throw Error("Use the 127.0.0.1 dashboard URL and reload this page.");
     let data = await response.json();
     if (data.error) throw Error(data.error);
     if (data.redirect) {
       location.href = data.redirect;
       return;
     }
-    fill(data.config);
+    fill(data.config, data.worker);
+    if (data.cleanup) {
+      const x = data.cleanup;
+      ticket = x.ticket;
+      $("cleanupList").replaceChildren(
+        ...x.details.map((text) => node("div", text, "entry")),
+      );
+      $("cleanupText").textContent =
+        x.count +
+        " unchanged copies start between " +
+        x.first +
+        " and " +
+        x.last +
+        " inclusive (" +
+        x.zone +
+        "). " +
+        x.skipped +
+        " protected copies skipped.";
+      $("confirmCleanup").hidden = !x.count;
+      $("confirmCleanup").textContent = "Delete " + x.count + " copies";
+      $("reviewBox").showModal();
+    }
     $("history").replaceChildren(
       ...data.history.map(([t, msg]) =>
         node("div", new Date(t * 1000).toLocaleString() + "   " + msg, "entry"),
@@ -427,6 +528,9 @@ async function api(action) {
     $("notice").textContent = data.message || (saving ? "Settings saved." : "");
   } catch (e) {
     $("notice").textContent = e.message;
+    if (action === "cleanup")
+      $("notice").textContent +=
+        " Refresh the dashboard and check History before retrying.";
   } finally {
     busy = false;
     all("button,input,select").forEach((b) => (b.disabled = false));

@@ -36,37 +36,49 @@ export PATH="$HOME/.local/bin:$PATH"
 zync
 ```
 
-Open the **full URL printed in your terminal**. It includes a private access key. The default port is 8787.
+On a Linux desktop, `zync` opens your browser automatically. You can also open [127.0.0.1:8787](http://127.0.0.1:8787/) directly. Use `zync --no-browser` to skip automatic launch.
 
 > [!IMPORTANT]
-> Zync stores credentials and OAuth tokens in an unencrypted SQLite database in a user-only directory. Use a trusted account and an app password where available. Keep your dashboard URL, Google client JSON and state directory private.
+> Zync stores credentials and OAuth tokens in an unencrypted SQLite database in a user-only directory. Use a trusted account and an app password where available. The dashboard binds only to loopback and has no login. Other users and processes on the same machine can read settings and control sync while it runs. Keep the Google client JSON and state directory private.
 
 ## First sync
 
 1. Open **Connections**, enter the HTTPS origin and Zimbra credentials, then choose **Test & discover calendars**. Select one calendar and save.
-2. Set your time zone and date range under **Schedule**. Keep automatic sync off while testing.
+2. Set your time zone and date range under **Settings**. Keep automatic sync off while testing.
 3. Choose **Event fields**, save your preferences, then open **Calendar**. The selected week loads automatically.
 4. [Create a Google Desktop OAuth client](docs/setup.md#first-sync), import its JSON under **Connections**, and sign in. This creates a dedicated Google calendar.
 5. Choose **Dry run** and review the counts. Use **Sync now** when ready. Check the result in Google before enabling scheduled sync.
 
 | Schedule | Event fields |
 | --- | --- |
-| [![Time zone, interval, date window and weekdays](docs/images/schedule.png)](docs/images/schedule.png) | [![Field selection, privacy, filters and reminder settings](docs/images/fields.png)](docs/images/fields.png) |
+| [![Worker status, interval and weekdays](docs/images/schedule.png)](docs/images/schedule.png) | [![Field selection, privacy, filters and reminder settings](docs/images/fields.png)](docs/images/fields.png) |
+
+## Privacy and cleanup
+
+In **Secure words**, add literal words or phrases and save the dictionary. Zync masks matching characters with asterisks before preview and sync. In **Settings**, choose how far back and ahead to sync, set the time zone, or preview a cleanup of unchanged Google copies that start inside the window.
+
+| Settings | Secure words |
+| --- | --- |
+| [![Window and cleanup controls](docs/images/settings.png)](docs/images/settings.png) | [![Secure words with example masks](docs/images/words.png)](docs/images/words.png) |
+
+[How repeat sync, masking and cleanup work](docs/setup.md#repeat-sync-and-cleanup)
 
 ## Command line
 
 | Command | Effect |
 | --- | --- |
 | `zync --version` | Print the installed release |
-| `zync` | Start the dashboard and scheduler in the foreground |
+| `zync` | Start or open the local dashboard |
 | `zync run --port 9898` | Choose a different loopback port |
-| `zync dashboard` | Print the running dashboard's private URL |
+| `zync dashboard` | Print the running dashboard URL |
 | `zync sync --dry-run` | Count proposed changes |
 | `zync sync` | Run once using saved settings |
 | `zync status` / `zync logs` | Inspect settings and recent results |
+| `zync worker` | Run the scheduler without a web server |
+| `zync enable --linger` | Keep user services running after logout and start the worker at boot |
 | `zync enable` / `zync disable` | Start or stop the systemd user service and manage login startup |
 
-Stop the foreground process with Ctrl+C before running `zync enable`. The **Enable scheduled sync** checkbox controls whether the running service copies events automatically.
+Run **`zync enable` once after upgrading from 0.2.0** to replace the previous dashboard unit with the independent worker. Select **Enable scheduled sync** under Schedule and save. You can then stop the dashboard with Ctrl+C. For operation across logout see the [background service guide](docs/setup.md#cli-and-background-operation).
 
 ## Current limitations
 

@@ -14,13 +14,15 @@
       <nav>
         <button data-page="Calendar">▦ &nbsp; Calendar</button>
         <button data-page="Connections">◎ &nbsp; Connections</button>
+        <button data-page="Settings">⚙ &nbsp; Settings</button>
+        <button data-page="Words">✳ &nbsp; Secure words</button>
         <button data-page="Schedule">◷ &nbsp; Schedule</button>
         <button data-page="Fields">☷ &nbsp; Event fields</button>
         <button data-page="History">↺ &nbsp; History</button>
       </nav>
       <footer>
         ● &nbsp; Local dashboard<br />
-        Zync &nbsp; / &nbsp; v0.2.0
+        Zync &nbsp; / &nbsp; v0.3.0
       </footer>
     </aside>
     <main>
@@ -158,12 +160,102 @@
           </p>
         </article>
       </section>
+      <section id="Settings" hidden>
+        <article>
+          <h3>Sync window</h3>
+          <p>
+            Choose which dates manual and scheduled syncs cover. Today is
+            included. Browsing the planner does not change this window.
+          </p>
+          <div class="fields">
+            <label
+              >Days before today<input
+                id="past"
+                type="number"
+                min="0"
+                max="365"
+            /></label>
+            <label
+              >Days after today<input
+                id="future"
+                type="number"
+                min="0"
+                max="730"
+            /></label>
+            <label>Time zone (IANA)<input id="zone" list="zones" /></label
+            ><datalist id="zones"></datalist>
+          </div>
+          <p id="windowLabel"></p>
+          <label
+            ><input id="remove" type="checkbox" /> Remove missing Zync copies
+            during sync</label
+          >
+          <p>
+            Includes cancellations and filtered events starting inside the
+            window. Bulk removal is blocked. Manually edited Google copies are
+            skipped.
+          </p>
+          <button data-act="save" class="primary">Save settings</button>
+        </article>
+        <article>
+          <h3>Delete copies in the sync window</h3>
+          <p>
+            Review unchanged Google copies for this Zimbra account, including
+            calendars you deselected. Zync keeps personal events, edited copies,
+            Zimbra originals and events starting outside the saved dates.
+          </p>
+          <button class="danger" data-act="review">Preview cleanup</button>
+          <dialog id="reviewBox">
+            <h3>Confirm cleanup</h3>
+            <p id="cleanupText"></p>
+            <div id="cleanupList"></div>
+            <p>
+              Deletion pauses scheduled sync. A future sync can recreate these
+              copies.
+            </p>
+            <div class="row">
+              <button id="cancelCleanup">Cancel</button
+              ><button class="danger" id="confirmCleanup">Delete copies</button>
+            </div>
+          </dialog>
+        </article>
+      </section>
+      <section id="Words" hidden>
+        <article>
+          <h3>Secure words</h3>
+          <p>
+            Mask words and phrases in titles, locations and descriptions,
+            including copied links and addresses. Matching ignores case and
+            includes parts of words. Each matched character becomes an asterisk.
+          </p>
+          <div class="row">
+            <input
+              id="newWord"
+              placeholder="Enter a word or phrase"
+              aria-label="New secure word"
+              maxlength="128"
+              dir="auto"
+              autocomplete="off"
+              spellcheck="false"
+            /><button id="addWord">Add word</button>
+          </div>
+          <div id="dictionary"></div>
+          <button class="primary" data-act="words">Save dictionary</button>
+          <p>
+            Saved words are visible locally. Changes apply to the planner and
+            the next sync. Older Google copies outside the window and conflicts
+            stay unchanged.
+          </p>
+        </article>
+      </section>
       <section id="Schedule" hidden>
         <article>
           <h3>Automatic sync</h3>
+          <p id="worker"></p>
           <p>
-            Keep Zync running or use <code>zync enable</code> for a background
-            service.
+            Run <code>zync enable</code> once to start the independent worker.
+            Use <code>zync enable --linger</code> to keep it running after
+            logout. You can close the dashboard.
           </p>
           <label
             ><input type="checkbox" id="enabled" /> Enable scheduled sync</label
@@ -174,16 +266,10 @@
                 id="interval"
                 type="number"
                 min="1"
-                max="1440" /></label
-            ><label>Time zone (IANA)<input id="zone" list="zones" /></label
-            ><datalist id="zones"></datalist>
+                max="1440"
+            /></label>
             <label>Start time<input id="start" type="time" /></label
             ><label>Stop time<input id="stop" type="time" /></label>
-            <label
-              >Days before today<input id="past" type="number" min="0" /></label
-            ><label
-              >Days after today<input id="future" type="number" min="0"
-            /></label>
           </div>
           <p>
             Equal times allow the whole day. An overnight window starts on the
@@ -218,14 +304,6 @@
                 min="-1"
             /></label>
           </div>
-          <label
-            ><input id="remove" type="checkbox" /> Remove missing managed
-            copies</label
-          >
-          <p>
-            Includes cancellations and filtered events within the window. Large
-            deletions are blocked. Google edits are preserved as conflicts.
-          </p>
           <button class="primary" data-act="save">Save event fields</button>
         </article>
       </section>

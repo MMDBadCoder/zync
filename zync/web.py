@@ -2,6 +2,7 @@ import base64
 import hashlib
 import secrets
 import time
+from contextlib import closing
 from datetime import date, timedelta
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
@@ -9,7 +10,19 @@ from zoneinfo import ZoneInfo
 import requests
 from flask import Flask, redirect, request
 
-from .engine import DEFAULT, google, load, locked, run, save, token, validate
+from .engine import (
+    DEFAULT,
+    cleanup,
+    google,
+    init,
+    load,
+    locked,
+    run,
+    save,
+    token,
+    validate,
+    worker_active,
+)
 from .source import Problem, datetime, discover, events
 
 
@@ -27,7 +40,7 @@ def public(c):
 
 def edit(c, data):
     old = c.copy()
-    for k in DEFAULT.keys() - {"refresh", "target", "calendars"}:
+    for k in DEFAULT.keys() - {"refresh", "target", "calendars", "words"}:
         if k in data and (k not in ("password", "secret", "googleProxy") or data[k]):
             c[k] = data[k]
     if data.get("forgetProxy") is True:
@@ -44,22 +57,22 @@ def edit(c, data):
     return c
 
 
-def app_for(port, key):
+def app_for(port):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 131072
     host = f"127.0.0.1:{port}"
     callback = "http://" + host + "/oauth"
     pending = {}
+    reviews = {}
 
     @app.before_request
     def guard():
         if request.host != host:
             return "", 403
         if request.path.startswith("/api/"):
-            if request.headers.get(
-                "Origin", "http://" + host
-            ) != "http://" + host or not secrets.compare_digest(
-                request.headers.get("X-Zync", ""), key
+            if (
+                request.headers.get("Origin", "http://" + host) != "http://" + host
+                or request.headers.get("X-Zync") != "dashboard"
             ):
                 return "", 403
 
@@ -129,7 +142,7 @@ def app_for(port, key):
 
     @app.post("/api/<action>")
     def api(action):
-        with locked() as db:
+        with closing(init()) if action in ("state", "preview") else locked() as db:
             c = load(db)
             extra = {}
             if action in ("save", "discover", "connect"):
@@ -175,6 +188,24 @@ def app_for(port, key):
                         )
                     )
                 save(db, c)
+            elif action == "words":
+                c["words"] = request.get_json()["words"]
+                validate(c)
+                save(db, c)
+                extra["message"] = (
+                    "Secure words saved. Run a dry run to check pending updates."
+                )
+            elif action == "review":
+                fingerprint, preview = cleanup(db, c)
+                ticket = secrets.token_urlsafe(24)
+                reviews.clear()
+                reviews[ticket] = (time.monotonic() + 300, fingerprint)
+                extra["cleanup"] = preview | {"ticket": ticket}
+            elif action == "cleanup":
+                review = reviews.pop(request.get_json().get("ticket"), None)
+                if not review or time.monotonic() > review[0]:
+                    raise Problem("Preview cleanup again before deleting copies.")
+                extra["message"] = cleanup(db, c, review[1])
             elif action == "preview":
                 zone = ZoneInfo(c["zone"])
                 anchor = request.get_json().get("date")
@@ -195,6 +226,7 @@ def app_for(port, key):
                 raise Problem("Unknown action.")
             return dict(
                 config=public(c),
+                worker=worker_active(),
                 history=db.execute(
                     "select at,message from history order by rowid desc limit 50"
                 ).fetchall(),

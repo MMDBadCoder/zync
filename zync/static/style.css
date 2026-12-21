@@ -526,3 +526,51 @@ dialog::backdrop {
     padding: 9px;
   }
 }
+.danger {
+  color: #a32e23;
+  border-color: #e4bfb9;
+}
+.danger:hover {
+  background: #ffefeb;
+}
+#confirmCleanup {
+  background: #a32e23;
+  color: white;
+}
+#newWord {
+  flex: 1;
+  min-width: 180px;
+  margin: 0;
+}
+#dictionary {
+  margin: 18px 0;
+}
+.wordRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 4px;
+  border-bottom: 1px solid #e6ece8;
+  overflow-wrap: anywhere;
+}
+.wordRow code {
+  color: #146655;
+}
+#windowLabel,
+#worker {
+  background: #e2f2eb;
+  color: #1c5b48;
+  padding: 12px 15px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+aside {
+  overflow-y: auto;
+}
+
+#cleanupList {
+  max-height: 38vh;
+  overflow: auto;
+  font-size: 14px;
+}

@@ -5,14 +5,14 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing, contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import requests
 
-from .source import UTC, Problem, bounds, digest, events, origin
+from .source import UTC, Problem, bounds, digest, events, mask_words, origin
 
 HOME = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "zync"
 DEFAULT = dict(
@@ -49,6 +49,7 @@ DEFAULT = dict(
     exclude="",
     reminder=-1,
     remove=False,
+    words=[],
 )
 API = "https://www.googleapis.com/calendar/v3/calendars"
 TOKEN = "https://oauth2.googleapis.com/token"
@@ -108,6 +109,12 @@ def validate(c):
                 raise ValueError
     except (ValueError, KeyError):
         raise Problem("Check time zone and schedule hours.")
+    if len(c["words"]) > 256 or any(
+        not isinstance(w, str) or not w.strip() or len(w) > 128 or "\n" in w
+        for w in c["words"]
+    ):
+        raise Problem("Use up to 256 words or phrases, each up to 128 characters.")
+    c["words"] = list({w.strip().casefold(): w.strip() for w in c["words"]}.values())
     google_proxies(c)
     c["url"] = c["url"].strip().rstrip("/")
     if c["url"]:
@@ -297,11 +304,7 @@ def in_window(item, lo, hi):
     return "dateTime" in t and lo <= datetime.fromisoformat(t["dateTime"]) < hi
 
 
-def sync(db, c, dry=False):
-    if not c["target"]:
-        raise Problem("Connect Google first.")
-    lo, hi = bounds(c, datetime.now(UTC))
-    desired = events(c, lo, hi)
+def managed_events(c):
     access = token(c, grant_type="refresh_token", refresh_token=c["refresh"])[
         "access_token"
     ]
@@ -322,6 +325,101 @@ def sync(db, c, dry=False):
         if not page.get("nextPageToken"):
             break
         params["pageToken"] = page["nextPageToken"]
+    return access, path, scope, current
+
+
+def cleanup(db, c, expected=None):
+    """Preview or apply the same reviewed set, rechecking Google on confirmation."""
+    if not c["target"] or not c["user"] or not c["url"]:
+        raise Problem("Connect both accounts before cleanup.")
+    lo, hi = bounds(c, datetime.now(UTC))
+    access, path, scope, current = managed_events(c)
+    candidates = []
+    details = []
+    skipped = 0
+    for key, item in sorted(current.items()):
+        if not in_window(item, lo, hi):
+            continue
+        mk = digest(scope, key)
+        row = db.execute("select id,etag,hash from mapping where k=?", (mk,)).fetchone()
+        if (
+            not row
+            or not row[1]
+            or row[0] != item.get("id")
+            or row[1] != item.get("etag")
+            or row[2] != item["extendedProperties"]["private"].get("zyncHash")
+            or item.get("attendees")
+            or item.get("recurrence")
+            or item.get("recurringEventId")
+        ):
+            skipped += 1
+            continue
+        candidates.append((mk, row[0], row[1]))
+        if expected is None:
+            start = item["start"]
+            when = (
+                start["date"] + " · All day"
+                if "date" in start
+                else datetime.fromisoformat(start["dateTime"])
+                .astimezone(lo.tzinfo)
+                .strftime("%Y-%m-%d %H:%M")
+            )
+            title = (
+                mask_words(item.get("summary") or "Busy", c["words"])
+                if c["title"]
+                else "Busy"
+            )
+            details.append(when + " · " + title)
+    fingerprint = digest(
+        scope, lo.isoformat(), hi.isoformat(), c["zone"], c["enabled"], candidates
+    )
+    if expected is None:
+        return fingerprint, dict(
+            count=len(candidates),
+            details=sorted(details),
+            skipped=skipped,
+            first=lo.date().isoformat(),
+            last=(hi.date() - timedelta(days=1)).isoformat(),
+            zone=c["zone"],
+            scheduled=c["enabled"],
+        )
+    if not candidates or fingerprint != expected:
+        raise Problem("The window, schedule or copies changed. Preview cleanup again.")
+    # Pause before the first write, including when a later deletion fails.
+    c["enabled"] = False
+    save(db, c)
+    removed = 0
+    try:
+        for mk, eid, etag in candidates:
+            google(
+                c,
+                access,
+                "DELETE",
+                path + "/" + eid,
+                params={"sendUpdates": "none"},
+                etag=etag,
+            )
+            db.execute("delete from mapping where k=?", (mk,))
+            removed += 1
+    finally:
+        message = f"Cleanup · {removed} of {len(candidates)} copies deleted. Automatic sync is off."
+        record(db, message)
+    return message
+
+
+def record(db, msg):
+    db.execute("insert into history values(?,?)", (int(time.time()), msg))
+    db.execute(
+        "delete from history where rowid not in (select rowid from history order by rowid desc limit 200)"
+    )
+
+
+def sync(db, c, dry=False):
+    if not c["target"]:
+        raise Problem("Connect Google first.")
+    lo, hi = bounds(c, datetime.now(UTC))
+    desired = events(c, lo, hi)
+    access, path, scope, current = managed_events(c)
     counts = dict(created=0, updated=0, unchanged=0, conflicts=0, removed=0)
     actions = []
     selected = {digest(u) for u in c["selected"]}
@@ -338,6 +436,8 @@ def sync(db, c, dry=False):
                 or row[0] != obj["id"]
                 or not obj.get("etag")
                 or (row[1] and row[1] != obj["etag"])
+                or obj["extendedProperties"]["private"].get("zyncHash") != row[2]
+                or obj.get("recurringEventId")
                 or obj.get("attendees")
                 or obj.get("recurrence")
             ):
@@ -412,7 +512,15 @@ def run(db, c, dry=False):
         msg = str(ex)
         raise
     finally:
-        db.execute("insert into history values(?,?)", (int(time.time()), msg))
-        db.execute(
-            "delete from history where rowid not in (select rowid from history order by rowid desc limit 200)"
-        )
+        record(db, msg)
+
+
+def worker_active():
+    try:
+        with (HOME / "worker").open("r") as fd:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False

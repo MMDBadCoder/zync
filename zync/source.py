@@ -123,6 +123,31 @@ def stamp(dt):
     return {"dateTime" if isinstance(dt, datetime) else "date": dt.isoformat()}
 
 
+def mask_words(text, words):
+    """Match literal substrings, including overlaps, before replacing any characters."""
+    if not words or not text:
+        return text
+    folded = text.casefold()
+    # Case folding can expand a single character, for example ß into ss.
+    indices = None
+    if len(folded) != len(text):
+        indices = [i for i, ch in enumerate(text) for _ in ch.casefold()]
+    mask = bytearray(len(text))
+    for word in words:
+        needle = word.casefold()
+        if not needle:
+            continue
+        pos = folded.find(needle)
+        while pos != -1:
+            stop = pos + len(needle)
+            left, right = (
+                (indices[pos], indices[stop - 1] + 1) if indices else (pos, stop)
+            )
+            mask[left:right] = b"1" * (right - left)
+            pos = folded.find(needle, pos + 1)
+    return "".join("*" if mask[i] else ch for i, ch in enumerate(text))
+
+
 def convert(c, url, e, lo, hi):
     if e.errors or "RRULE" in e or "RDATE" in e or not e.get("UID"):
         raise Problem("Invalid or unexpanded event received. Sync stopped.")
@@ -198,6 +223,8 @@ def convert(c, url, e, lo, hi):
         else "opaque",
         reminders=reminders,
     )
+    for name in ("summary", "description", "location"):
+        body[name] = mask_words(body[name], c["words"])
     return key, body
 
 

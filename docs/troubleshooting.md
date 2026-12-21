@@ -4,7 +4,7 @@
 
 ### The dashboard is inaccessible
 
-Run `zync dashboard` and open the complete link on the same machine. A restart rotates the access key. If the process is stopped, start it with `zync`. If another program uses the default port, try `zync run --port 9898`.
+Run `zync` to start or reopen the dashboard. Open http://127.0.0.1:8787/ on the same machine. The background worker runs without a web server. If another program uses the default port, try `zync run --port 9898`.
 
 ### Discovery fails or the preview is empty
 
@@ -26,7 +26,7 @@ zync status
 zync logs
 ```
 
-For a foreground process, leave the terminal open. If a sync was interrupted, use `zync sync --dry-run` before retrying.
+After upgrading from 0.2.0, run `zync enable` to replace the old service. Without systemd keep `zync worker` running. If a sync was interrupted, use `zync sync --dry-run` before retrying.
 
 ### Conflicts or unexpected copies appear
 

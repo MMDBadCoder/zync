@@ -1,6 +1,6 @@
 # Zync setup and operation
 
-Zync copies events from selected Zimbra CalDAV calendars into one dedicated Google Calendar. The local dashboard and scheduler run together as a Linux user process. No hosted backend is needed.
+Zync copies events from selected Zimbra CalDAV calendars into one dedicated Google Calendar. The dashboard and background sync worker run independently. No hosted backend is needed.
 
 [Updating an existing installation](updating.md) · [Google SOCKS5 proxy](#google-socks5-proxy)
 
@@ -16,12 +16,14 @@ zync
 
 Alternatively run `pipx install .` or install the downloaded wheel with pipx. The installer uses a private virtual environment under ~/.local/share/zync. It needs internet access to install dependencies. Use one installation method.
 
-Open the full private URL printed in your terminal, including the fragment after #. It grants access to the dashboard. The address defaults to 127.0.0.1 on port 8787. Use `zync run --port 9898` to change it. The access key rotates each time Zync starts. Use `zync dashboard` to retrieve the current link. Avoid sharing links or screenshots containing the key.
+Run `zync` to open the dashboard at http://127.0.0.1:8787/. Running it again opens the existing instance. Desktop launch uses the default browser on X11 or Wayland. On headless systems or with `--no-browser`, the command prints the URL. Use `zync run --port 9898` to choose another port at startup.
+
+**Local access** — The dashboard has no access key. Anyone who can reach the loopback port can view event previews, read secure words, change settings and initiate cleanup. Use a trusted machine and stop the dashboard after configuration. The worker does not listen on any network port.
 
 ## First sync
 
 1. Under Connections enter the HTTPS origin (e.g. https://mail.example.org), full email address and Zimbra password or app password. Choose Test & discover calendars, select a calendar and save. Start with one to avoid duplicate meetings across shared calendars. Use a trusted TLS certificate. For private roots set REQUESTS_CA_BUNDLE to an appropriate CA bundle including Google's roots.
-2. In Schedule set your IANA time zone, such as Europe/Berlin. New installations default to Asia/Tehran. Upgrades preserve the saved time zone. Choose past and future days around today. Leave automatic sync off for now. Set privacy, field selection and exclusions in Event fields. Save each page.
+2. In Settings set your IANA time zone, such as Europe/Berlin. New installations default to Asia/Tehran. Upgrades preserve the saved time zone. Choose past and future days around today. Leave automatic sync off for now. Set privacy, field selection and exclusions in Event fields. Save each page.
 3. Open Calendar. Zync reads the selected week automatically. Select a day heading to inspect events. If required, set up the [Google proxy](#google-socks5-proxy) before connecting Google.
 4. Sign in to [Google Cloud](https://console.cloud.google.com/), select or create a project, and [enable Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com). Configure Google Auth Platform branding and audience. For an external app in testing add your own Google account as a test user. Configure the [calendar.app.created scope](https://developers.google.com/workspace/calendar/api/auth). Under Clients create an OAuth client ID of type [Desktop app](https://developers.google.com/identity/protocols/oauth2/native-app) and download the JSON file. Keep it private.
 5. In Connections import that file and click Connect Google. Complete authorization in the same browser tab. On first authorization Zync creates the separate “Zync · Zimbra” calendar. No events are copied until you sync. Reconnect with the same account if authorization expires. Forgetting the connection clears the local grant and target. A fresh connection creates another calendar. To revoke access use [Google account connections](https://myaccount.google.com/connections).
@@ -29,7 +31,7 @@ Open the full private URL printed in your terminal, including the fragment after
 
 ## Hourly planner
 
-The read-only planner shows your selected Zimbra sources after applying the event field and privacy filters. It does not show unrelated Google events. Weeks run from Saturday through Friday in the configured time zone. The header uses the Solar Hijri (Jalali) calendar and includes Gregorian reference dates. Changing the time zone in Schedule affects both the planner and synchronization.
+The read-only planner shows your selected Zimbra sources after applying the event field and privacy filters. It does not show unrelated Google events. Weeks run from Saturday through Friday in the configured time zone. The header uses the Solar Hijri (Jalali) calendar and includes Gregorian reference dates. Changing the time zone in Settings affects both the planner and synchronization.
 
 - **Week** shows seven columns. All-day events have their own row. Overlapping meetings appear side by side. Overnight events are split at local midnight.
 - **Day** shows one timeline plus an agenda. Click any event for details. Use the arrows to move by day or week, **Today** to return, and **Refresh** to fetch current Zimbra data.
@@ -44,21 +46,44 @@ The setting covers OAuth code exchange, token refresh, calendar creation and loo
 
 The saved URL is masked in the UI and stored in the same private, unencrypted database as your credentials. Leave the field blank to retain it. Uncheck **Enable proxy** to pause routing, or check **Clear saved proxy and disable** to erase the saved setting. Save changes. After connecting Google, verify with a dry run. Proxy routing cannot grant missing API permissions.
 
+## Secure words
+
+Open **Secure words**, type a word or phrase, click **Add word** or press Enter, then **Save dictionary**. To undo, remove the entry and save again. Entries are literal, case-insensitive substrings. For example, adding `Atlas` changes `ATLAS planning` to `***** planning`. Overlaps are covered. Each matched Unicode code point becomes one asterisk. Up to 256 entries of 128 characters each are supported.
+
+Zync masks the outgoing title, prefix, description and location, including copied URLs and addresses. A masked link may no longer work. This happens after filtering and before preview, change detection and upload. The original Zimbra entry stays intact. The dictionary is stored unencrypted and visible in the dashboard. This feature masks text, not attachments, encoded variants or older history. Sync again to update existing in-window copies. Check conflicts and old copies separately. Removing a word can expose it again on a later sync.
+
+## Repeat sync and cleanup
+
+Zync combines the source account, calendar URL, event UID and original recurrence ID to identify a copy. The Google event carries private `zyncScope`, `zyncKey` and `zyncHash` properties. SQLite stores its Google ID, ETag and content fingerprint.
+
+| Situation | Result |
+| --- | --- |
+| Same source and settings twice | The second run skips unchanged copies |
+| New event or changed source fields | Create a copy or update the mapped event in place |
+| Manually added Google event | Leave untouched |
+| Google copy edited or manually deleted | Report a conflict and skip it |
+| Source event gone, cancelled or excluded | Keep by default. Optional removal applies only within the configured window and has bulk safeguards |
+
+Keep the database and Google connection when upgrading. Different source calendars can contain the same meeting. Copies from those calendars have distinct identities.
+
+**Manual cleanup** is separate from automatic removal. Open **Settings**, set days before and after today, then save. Zero on both sides selects today only. The saved time zone determines midnight. Use **Preview cleanup** to review dates, masked titles and the protected count. Only unchanged mapped copies starting within the inclusive window qualify, including copies from deselected calendars for the same account. Events starting before the window are kept even when they extend into it.
+
+Confirmation expires after five minutes. Zync checks the candidate list again, pauses scheduled sync and uses conditional Google deletes. It leaves the dictionary, sync history, other dates, manual events and Zimbra originals intact. If a request fails, check History and preview again. **A later manual sync or resuming scheduled sync can recreate deleted copies** if source events still match. This cleanup is deliberately allowed to remove more than the automatic bulk limit after confirmation.
+
 ## CLI and background operation
 
+In Schedule select the interval, hours and weekdays, enable automatic sync and save. Separately, install the worker once as your normal user.
+
 ```sh
-zync status
-zync sync --dry-run
-zync sync
-zync logs
-# Stop the foreground dashboard with Ctrl+C before enabling the user service.
 zync enable
-zync dashboard
 systemctl --user status zync.service
-zync disable
+zync status
+zync logs
 ```
 
-Enable installs and starts a systemd user unit at login. Disable stops that service. The dashboard's schedule switch independently controls automatic copies. Without systemd leave the foreground process running. Use the same user and XDG state directory for all commands. Manual sync runs outside schedule restrictions.
+The service runs `zync worker` independently. Closing the dashboard or browser does not stop it. With default login settings the service starts at login. To start at boot and keep running after logout, use `zync enable --linger` instead. This invokes `loginctl enable-linger` for the user and may require authorization. Lingering affects all user services. `zync disable` stops and disables only Zync. If you enabled lingering solely for Zync, use `loginctl disable-linger` to undo that user-wide setting.
+
+Without systemd, supervise `zync worker` using your process manager. Use the same user and XDG state directory. Keep network access and any required proxy available to that worker. The machine must be powered on and awake. Manual `zync sync` and `zync sync --dry-run` work independently of scheduled hours.
 
 ## Data and protection
 
