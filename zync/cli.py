@@ -89,11 +89,6 @@ def main():
     )
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument(
-        "--linger",
-        action="store_true",
-        help="With enable, keep the user service manager running after logout",
-    )
-    parser.add_argument(
         "--no-browser",
         action="store_true",
         help="Print the dashboard URL without launching a browser",
@@ -103,8 +98,6 @@ def main():
     if not 1024 <= args.port <= 65535:
         parser.error("Choose port 1024–65535")
     cmd = args.command
-    if args.linger and cmd != "enable":
-        parser.error("--linger requires enable")
     if cmd in ("enable", "disable"):
         ctl = ["systemctl", "--user"]
         if cmd == "enable":
@@ -120,8 +113,6 @@ UMask=0077
 [Install]
 WantedBy=default.target
 """)
-            if args.linger:
-                subprocess.run(["loginctl", "enable-linger"], check=True)
             subprocess.run(ctl + ["daemon-reload"], check=True)
             subprocess.run(ctl + ["enable", "zync.service"], check=True)
             return subprocess.call(ctl + ["restart", "zync.service"])

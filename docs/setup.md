@@ -81,7 +81,7 @@ zync status
 zync logs
 ```
 
-The service runs `zync worker` independently. Closing the dashboard or browser does not stop it. With default login settings the service starts at login. To start at boot and keep running after logout, use `zync enable --linger` instead. This invokes `loginctl enable-linger` for the user and may require authorization. Lingering affects all user services. `zync disable` stops and disables only Zync. If you enabled lingering solely for Zync, use `loginctl disable-linger` to undo that user-wide setting.
+The service runs `zync worker` independently. Closing the dashboard or browser does not stop it. With default login settings the service starts at login. `zync disable` stops and disables only Zync. On WSL, synchronization stops when the Linux instance shuts down.
 
 Without systemd, supervise `zync worker` using your process manager. Use the same user and XDG state directory. Keep network access and any required proxy available to that worker. The machine must be powered on and awake. Manual `zync sync` and `zync sync --dry-run` work independently of scheduled hours.
 

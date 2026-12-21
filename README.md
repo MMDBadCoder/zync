@@ -75,7 +75,6 @@ In **Secure words**, add literal words or phrases and save the dictionary. Zync 
 | `zync sync` | Run once using saved settings |
 | `zync status` / `zync logs` | Inspect settings and recent results |
 | `zync worker` | Run the scheduler without a web server |
-| `zync enable --linger` | Keep user services running after logout and start the worker at boot |
 | `zync enable` / `zync disable` | Start or stop the systemd user service and manage login startup |
 
 Run **`zync enable` once after upgrading from 0.2.0** to replace the previous dashboard unit with the independent worker. Select **Enable scheduled sync** under Schedule and save. You can then stop the dashboard with Ctrl+C. For operation across logout see the [background service guide](docs/setup.md#cli-and-background-operation).

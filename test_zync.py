@@ -696,7 +696,7 @@ def test_enable_installs_worker(tmp_path, monkeypatch):
     from zync import cli
 
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(cli.sys, "argv", ["zync", "enable", "--linger"])
+    monkeypatch.setattr(cli.sys, "argv", ["zync", "enable"])
     calls = []
     monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
     monkeypatch.setattr(cli.subprocess, "call", lambda cmd, **kwargs: calls.append(cmd))
@@ -709,8 +709,11 @@ def test_enable_installs_worker(tmp_path, monkeypatch):
         "zync.cli worker"
         in (tmp_path / ".config/systemd/user/zync.service").read_text()
     )
-    assert calls[0] == ["loginctl", "enable-linger"]
-    assert calls[-1] == ["systemctl", "--user", "restart", "zync.service"]
+    assert calls == [
+        ["systemctl", "--user", "daemon-reload"],
+        ["systemctl", "--user", "enable", "zync.service"],
+        ["systemctl", "--user", "restart", "zync.service"],
+    ]
 
 
 def test_tehran_default_and_saved_timezone(db):
