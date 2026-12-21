@@ -145,26 +145,103 @@ def token(c, **fields):
     return r.json()
 
 
+_RATE = {"rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED"}
+_API_OFF = "Enable Google Calendar API in the Google Cloud project that owns the Desktop OAuth client. Wait a few minutes and retry."
+_SCOPE = "Reconnect Google with the same account and grant access to calendars created by this app."
+_ACCESS = "Check access to the Zync calendar and any Google Workspace restrictions. Reconnect with the original account."
+_HINTS = {
+    "SERVICE_DISABLED": _API_OFF,
+    "accessNotConfigured": _API_OFF,
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT": _SCOPE,
+    "insufficientPermissions": _SCOPE,
+    "domainPolicy": "Ask your Workspace administrator to check Calendar API and OAuth app access.",
+    "forbiddenForNonOrganizer": "Google requires organizer permission. Review the affected copy in the Zync calendar.",
+    "quotaExceeded": "Calendar usage limit reached. Pause scheduled sync and wait before trying again.",
+    "dailyLimitExceeded": "Daily quota reached. Review Google Calendar API quotas in Google Cloud.",
+    "forbidden": _ACCESS,
+    **{
+        r: "Requests are being throttled. Wait before retrying and increase the sync interval."
+        for r in _RATE
+    },
+}
+
+
+def google_reason(response):
+    # Provider messages and metadata can contain account and project identifiers.
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return None
+    for field in ("details", "errors"):
+        entries = error.get(field)
+        if isinstance(entries, list):
+            for entry in entries:
+                reason = entry.get("reason") if isinstance(entry, dict) else None
+                if isinstance(reason, str) and reason in _HINTS:
+                    return reason
+    return None
+
+
+def google_failure(status, method, path, reason):
+    if not path:
+        action = "create calendar"
+    elif path.endswith("/events"):
+        action = "list events" if method == "GET" else "create event"
+    else:
+        action = {
+            "GET": "open calendar",
+            "PATCH": "update event",
+            "DELETE": "remove event",
+        }.get(method, "calendar request")
+    hint = _HINTS.get(reason) or {
+        401: "Reconnect Google with the original account.",
+        403: "Check Google Calendar API enablement in the OAuth client project, calendar access and Workspace policy.",
+        404: "Check whether the Zync calendar or event still exists.",
+        409: "Review the existing event and run a dry run before retrying.",
+        412: "The Google event changed during sync. Run a dry run to review conflicts.",
+        429: _HINTS["rateLimitExceeded"],
+    }.get(status, "Check sync history and retry with a dry run.")
+    detail = f", {reason}" if reason else ""
+    return Problem(
+        f"Google Calendar could not {action} (HTTP {status}{detail}). {hint}"
+    )
+
+
 def google(access, method, path="", body=None, params=None, etag=None):
     headers = {"Authorization": "Bearer " + access}
     if etag:
         headers["If-Match"] = etag
-    r = requests.request(
-        method,
-        API + path,
-        headers=headers,
-        json=body,
-        params=params,
-        timeout=30,
-        allow_redirects=False,
-    )
-    if r.status_code == 204:
-        return {}
-    if r.status_code not in (200, 201):
-        raise Problem(
-            f"Google returned HTTP {r.status_code}. Check permissions, quota and concurrent edits. Retry after reviewing history."
+    for attempt in range(4):
+        r = requests.request(
+            method,
+            API + path,
+            headers=headers,
+            json=body,
+            params=params,
+            timeout=30,
+            allow_redirects=False,
         )
-    return r.json()
+        if r.status_code == 204:
+            return {}
+        if r.status_code in (200, 201):
+            return r.json()
+        reason = google_reason(r)
+        transient = r.status_code in (403, 429) and (
+            reason in _RATE or (r.status_code == 429 and reason is None)
+        )
+        if transient and attempt < 3:
+            delay = 2**attempt + secrets.randbelow(1000) / 1000
+            after = r.headers.get("Retry-After")
+            if after is not None:
+                if not after.isdecimal() or len(after) > 2 or int(after) > 10:
+                    raise google_failure(r.status_code, method, path, reason)
+                delay = max(delay, int(after))
+            time.sleep(delay)
+            continue
+        raise google_failure(r.status_code, method, path, reason)
 
 
 def in_window(item, lo, hi):

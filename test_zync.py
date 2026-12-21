@@ -408,3 +408,92 @@ def test_pending_insert(scenario, monkeypatch):
     monkeypatch.setattr(g, "google", original)
     run()
     assert len(remote) == 6 and "5 unchanged" in run()
+
+
+def provider_response(status, body):
+    import json
+
+    response = g.requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body).encode()
+    return response
+
+
+@pytest.mark.parametrize(
+    "reason,expected",
+    [
+        ("SERVICE_DISABLED", "Enable Google Calendar API"),
+        ("accessNotConfigured", "Enable Google Calendar API"),
+        ("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "grant access"),
+        ("insufficientPermissions", "grant access"),
+        ("domainPolicy", "administrator"),
+        ("quotaExceeded", "Pause scheduled"),
+        ("forbiddenForNonOrganizer", "organizer permission"),
+        ("forbidden", "original account"),
+    ],
+)
+def test_google_access_error(monkeypatch, reason, expected):
+    reply = provider_response(
+        403,
+        {
+            "error": {
+                "details": [{"reason": reason}],
+                "errors": [{"reason": "forbidden"}],
+                "message": "sensitive",
+            }
+        },
+    )
+    monkeypatch.setattr(g.requests, "request", lambda *a, **kw: reply)
+    monkeypatch.setattr(g.time, "sleep", lambda delay: pytest.fail("unexpected retry"))
+    with pytest.raises(s.Problem) as ex:
+        g.google("sensitive", "GET", "/sensitive/events")
+    message = str(ex.value)
+    assert (
+        "list events" in message
+        and expected in message
+        and reason in message
+        and "sensitive" not in message
+    )
+
+
+@pytest.mark.parametrize(
+    "status,reason",
+    [(403, "userRateLimitExceeded"), (403, "rateLimitExceeded"), (429, None)],
+)
+def test_google_throttle(monkeypatch, status, reason):
+    error = provider_response(status, {"error": {"errors": [{"reason": reason}]}})
+    replies = iter([error, error, provider_response(200, {"id": "ok"})])
+    delays = []
+    monkeypatch.setattr(g.requests, "request", lambda *a, **kw: next(replies))
+    monkeypatch.setattr(g.time, "sleep", delays.append)
+    assert g.google("secret", "POST", "/target/events") == {"id": "ok"}
+    assert len(delays) == 2 and 1 <= delays[0] < 2 <= delays[1] < 3
+
+
+def test_google_retry_cap(monkeypatch):
+    error = provider_response(
+        403, {"error": {"errors": [{"reason": "rateLimitExceeded"}]}}
+    )
+    delays = []
+    monkeypatch.setattr(g.requests, "request", lambda *a, **kw: error)
+    monkeypatch.setattr(g.time, "sleep", delays.append)
+    with pytest.raises(s.Problem, match="create calendar"):
+        g.google("secret", "POST")
+    assert len(delays) == 3
+    error.headers["Retry-After"] = "120"
+    with pytest.raises(s.Problem):
+        g.google("secret", "POST")
+    assert len(delays) == 3
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, {"error": "private"}, {"error": {"errors": [{"reason": "private"}]}}],
+)
+def test_google_unknown(monkeypatch, payload):
+    monkeypatch.setattr(
+        g.requests, "request", lambda *a, **kw: provider_response(403, payload)
+    )
+    with pytest.raises(s.Problem) as ex:
+        g.google("secret", "PATCH", "/private/events/private")
+    assert "update event" in str(ex.value) and "private" not in str(ex.value)
