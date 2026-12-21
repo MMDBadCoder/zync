@@ -1,4 +1,4 @@
-# Update a running Zync installation to 0.3.0
+# Update a running Zync installation to 0.3.1
 
 Use the same Linux user, installation method and XDG directories as before. Wait for any active sync to finish. Zync keeps configuration, tokens, history and event mappings outside the source directory. **Keep the state directory and existing Google connection.** A new authorization is unnecessary.
 
@@ -33,14 +33,14 @@ export PATH="$HOME/.local/bin:$PATH"
 zync --version
 ```
 
-For exactly 0.3.0, use the tagged archive below instead. If Git reports local changes, save your work before updating. Pulling source alone leaves the installed executable unchanged.
+For exactly 0.3.1, use the tagged archive below instead. If Git reports local changes, save your work before updating. Pulling source alone leaves the installed executable unchanged.
 
 **Source archive with install.sh** — extract a fresh copy without overwriting your previous source tree.
 
 ```sh
-curl -fL https://github.com/MMDBadCoder/zync/archive/refs/tags/v0.3.0.tar.gz -o zync-0.3.0.tar.gz
-tar -xzf zync-0.3.0.tar.gz
-cd zync-0.3.0
+curl -fL https://github.com/MMDBadCoder/zync/archive/refs/tags/v0.3.1.tar.gz -o zync-0.3.1.tar.gz
+tar -xzf zync-0.3.1.tar.gz
+cd zync-0.3.1
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
 zync --version
@@ -49,15 +49,17 @@ zync --version
 **pipx** — use the release wheel instead of running install.sh.
 
 ```sh
-pipx install --force https://github.com/MMDBadCoder/zync/releases/download/v0.3.0/zync_calendar-0.3.0-py3-none-any.whl
+pipx install --force https://github.com/MMDBadCoder/zync/releases/download/v0.3.1/zync_calendar-0.3.1-py3-none-any.whl
 zync --version
 ```
 
-Check for `Zync 0.3.0` before restarting. If the shell still finds the old executable, check `type -a zync` and your PATH.
+Check for `Zync 0.3.1` before restarting. If the shell still finds the old executable, check `type -a zync` and your PATH.
 
 ## 3. Replace the old unit and open the dashboard
 
-For systemd, run the following even if the previous service was already enabled.
+If you stopped a working 0.3.0 systemd worker, run `systemctl --user start zync.service` and then `zync`. Your existing unit and lingering preference carry over.
+
+For upgrades from 0.2.0 or earlier, run the following even if the previous service was already enabled.
 
 ```sh
 zync enable
@@ -78,4 +80,4 @@ Run `zync` separately to open http://127.0.0.1:8787/. The URL has no key. Users 
 
 ## Rollback
 
-Stop the service or foreground process again. Reinstall the previous version with its original installer, then restart. Version 0.3.0 uses the existing SQLite schema. Older versions do not mask secure words and require reinstalling their service unit. Keep scheduled sync off when rolling back and review privacy before syncing again. Restoring stale mappings after Google writes can cause conflicts. Keep the current database unless recovery is necessary.
+Stop the service or foreground process again. Reinstall the previous version with its original installer, then restart. Version 0.3.1 uses the existing SQLite schema. Versions before 0.3.0 do not mask secure words and require reinstalling their service unit. Keep scheduled sync off when rolling back and review privacy before syncing again. Restoring stale mappings after Google writes can cause conflicts. Keep the current database unless recovery is necessary.
