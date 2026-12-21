@@ -2,6 +2,8 @@
 
 Zync copies events from selected Zimbra CalDAV calendars into one dedicated Google Calendar. The local dashboard and scheduler run together as a Linux user process. No hosted backend is needed.
 
+[Updating an existing installation](updating.md) · [Google SOCKS5 proxy](#google-socks5-proxy)
+
 ## Install
 
 Use Python 3.11 or newer with venv and pip. On Debian or Ubuntu install python3-venv if needed. From the extracted source directory run these commands as your normal user.
@@ -19,11 +21,28 @@ Open the full private URL printed in your terminal, including the fragment after
 ## First sync
 
 1. Under Connections enter the HTTPS origin (e.g. https://mail.example.org), full email address and Zimbra password or app password. Choose Test & discover calendars, select a calendar and save. Start with one to avoid duplicate meetings across shared calendars. Use a trusted TLS certificate. For private roots set REQUESTS_CA_BUNDLE to an appropriate CA bundle including Google's roots.
-2. In Schedule set your IANA time zone, such as Europe/Berlin. UTC is the default. Choose past and future days around today. Leave automatic sync off for now. Set privacy, field selection and exclusions in Event fields. Save each page.
-3. Choose Calendar and Load preview. Select a day to inspect the proposed copies. Only the configured sync window is fetched. Month navigation changes the view without changing that window.
+2. In Schedule set your IANA time zone, such as Europe/Berlin. New installations default to Asia/Tehran. Upgrades preserve the saved time zone. Choose past and future days around today. Leave automatic sync off for now. Set privacy, field selection and exclusions in Event fields. Save each page.
+3. Open Calendar. Zync reads the selected week automatically. Select a day heading to inspect events. If required, set up the [Google proxy](#google-socks5-proxy) before connecting Google.
 4. Sign in to [Google Cloud](https://console.cloud.google.com/), select or create a project, and [enable Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com). Configure Google Auth Platform branding and audience. For an external app in testing add your own Google account as a test user. Configure the [calendar.app.created scope](https://developers.google.com/workspace/calendar/api/auth). Under Clients create an OAuth client ID of type [Desktop app](https://developers.google.com/identity/protocols/oauth2/native-app) and download the JSON file. Keep it private.
 5. In Connections import that file and click Connect Google. Complete authorization in the same browser tab. On first authorization Zync creates the separate “Zync · Zimbra” calendar. No events are copied until you sync. Reconnect with the same account if authorization expires. Forgetting the connection clears the local grant and target. A fresh connection creates another calendar. To revoke access use [Google account connections](https://myaccount.google.com/connections).
 6. Run Dry run, review counts, then Sync now. Check the dedicated Google calendar before enabling automatic sync. Scheduled sync uses the saved interval and time zone. Equal start and stop times select the whole day. An overnight period belongs to the weekday when it starts. The scheduler checks every 20 seconds and retries failures at the next eligible interval. A missed window does not replay missed runs.
+
+## Hourly planner
+
+The read-only planner shows your selected Zimbra sources after applying the event field and privacy filters. It does not show unrelated Google events. Weeks run from Saturday through Friday in the configured time zone. The header uses the Solar Hijri (Jalali) calendar and includes Gregorian reference dates. Changing the time zone in Schedule affects both the planner and synchronization.
+
+- **Week** shows seven columns. All-day events have their own row. Overlapping meetings appear side by side. Overnight events are split at local midnight.
+- **Day** shows one timeline plus an agenda. Click any event for details. Use the arrows to move by day or week, **Today** to return, and **Refresh** to fetch current Zimbra data.
+- **Fit events** starts with 08:00–18:00 and extends to include earlier or later meetings. **24 hours** displays the full day. Scroll as needed on small displays.
+- Browsing fetches one week from Zimbra independently of your sync window. Only the saved past and future day limits govern Google sync. Use Dry run for counts across that window.
+
+## Google SOCKS5 proxy
+
+In **Connections → Google SOCKS5 proxy**, select **Enable proxy**, enter the URL and choose **Save proxy**. For a local proxy use `socks5://127.0.0.1:1080`. For authentication use `socks5://username:password@host:port` and percent-encode special characters in each credential. Both socks5 and socks5h inputs use proxy-side DNS. HTTP and SOCKS4 URLs are rejected.
+
+The setting covers OAuth code exchange, token refresh, calendar creation and lookup, and every event request from the dashboard, scheduler and CLI. Zync never retries a failed proxy request over a direct connection. Browser sign-in at accounts.google.com uses your browser network settings. The local dashboard and CalDAV requests do not receive this setting. Independently configured environment proxies may still affect networking. Avoid exporting ALL_PROXY or HTTPS_PROXY for this feature.
+
+The saved URL is masked in the UI and stored in the same private, unencrypted database as your credentials. Leave the field blank to retain it. Uncheck **Enable proxy** to pause routing, or check **Clear saved proxy and disable** to erase the saved setting. Save changes. After connecting Google, verify with a dry run. Proxy routing cannot grant missing API permissions.
 
 ## CLI and background operation
 

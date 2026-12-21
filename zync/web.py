@@ -2,26 +2,36 @@ import base64
 import hashlib
 import secrets
 import time
+from datetime import date, timedelta
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
 import requests
 from flask import Flask, redirect, request
 
 from .engine import DEFAULT, google, load, locked, run, save, token, validate
-from .source import UTC, Problem, bounds, datetime, discover, events
+from .source import Problem, datetime, discover, events
 
 
 def public(c):
     return {
-        k: v for k, v in c.items() if k not in ("password", "secret", "refresh")
-    } | {"hasPassword": bool(c["password"]), "hasSecret": bool(c["secret"])}
+        k: v
+        for k, v in c.items()
+        if k not in ("password", "secret", "refresh", "googleProxy")
+    } | {
+        "hasProxy": bool(c["googleProxy"]),
+        "hasPassword": bool(c["password"]),
+        "hasSecret": bool(c["secret"]),
+    }
 
 
 def edit(c, data):
     old = c.copy()
     for k in DEFAULT.keys() - {"refresh", "target", "calendars"}:
-        if k in data and (k not in ("password", "secret") or data[k]):
+        if k in data and (k not in ("password", "secret", "googleProxy") or data[k]):
             c[k] = data[k]
+    if data.get("forgetProxy") is True:
+        c.update(googleProxy="", proxyEnabled=False)
     if c["url"].strip().rstrip("/") != old["url"] or c["user"] != old["user"]:
         if not data.get("password"):
             raise Problem("Re-enter the password for the new server or user.")
@@ -105,9 +115,10 @@ def app_for(port, key):
                 raise Problem("No offline token. Reauthorize Google.")
             access = tokens["access_token"]
             if c["target"]:
-                google(access, "GET", "/" + quote(c["target"], safe=""))
+                google(c, access, "GET", "/" + quote(c["target"], safe=""))
             else:
                 c["target"] = google(
+                    c,
                     access,
                     "POST",
                     body={"summary": "Zync · Zimbra", "timeZone": c["zone"]},
@@ -165,9 +176,15 @@ def app_for(port, key):
                     )
                 save(db, c)
             elif action == "preview":
-                extra["events"] = list(
-                    events(c, *bounds(c, datetime.now(UTC))).values()
+                zone = ZoneInfo(c["zone"])
+                anchor = request.get_json().get("date")
+                focus = (
+                    date.fromisoformat(anchor) if anchor else datetime.now(zone).date()
                 )
+                saturday = focus - timedelta(days=(focus.weekday() - 5) % 7)
+                lo = datetime.combine(saturday, datetime.min.time(), zone)
+                extra["week"] = saturday.isoformat()
+                extra["events"] = list(events(c, lo, lo + timedelta(days=7)).values())
             elif action in ("dry", "sync"):
                 extra["message"] = run(db, c, action == "dry")
             elif action == "disconnect":

@@ -8,7 +8,7 @@ Run `zync dashboard` and open the complete link on the same machine. A restart r
 
 ### Discovery fails or the preview is empty
 
-Use the server origin, for example `https://mail.example.org`, without a webmail path. Check the full email address, app password and trusted CA certificates. Select and save at least one discovered calendar. The preview only loads the configured date window, even when you browse other months.
+Use the server origin, for example `https://mail.example.org`, without a webmail path. Check the full email address, app password and trusted CA certificates. Select and save at least one discovered calendar. Choose Today and Refresh. The planner fetches the displayed Saturday–Friday week independently of the sync window. Check the time zone and event filters.
 
 To check server capabilities, run `bash zimbra-probe.sh` and use the prompts. The probe reads calendar metadata and event data from up to three calendars. Review the generated log locally. Keep credentials, raw responses and account details out of public issues.
 

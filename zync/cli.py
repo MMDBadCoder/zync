@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+from importlib.metadata import version
 from pathlib import Path
 
 from waitress import create_server
@@ -35,6 +36,9 @@ def scheduler():
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Zync · Zimbra to Google Calendar")
+    parser.add_argument(
+        "--version", action="version", version="Zync " + version("zync-calendar")
+    )
     parser.add_argument(
         "command",
         nargs="?",

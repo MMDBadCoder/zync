@@ -4,12 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Zync · Calendar sync</title>
+    <link rel="icon" type="image/svg+xml" href="/static/zync.svg" />
     <link rel="stylesheet" href="/static/style.css" />
     <script defer src="/static/app.js"></script>
   </head>
   <body>
     <aside>
-      <h1><b>↯</b> Zync</h1>
+      <h1><img src="/static/zync.svg" width="37" height="37" alt="" /> Zync</h1>
       <nav>
         <button data-page="Calendar">▦ &nbsp; Calendar</button>
         <button data-page="Connections">◎ &nbsp; Connections</button>
@@ -19,7 +20,7 @@
       </nav>
       <footer>
         ● &nbsp; Local dashboard<br />
-        Zync &nbsp; / &nbsp; v0.1.1
+        Zync &nbsp; / &nbsp; v0.2.0
       </footer>
     </aside>
     <main>
@@ -47,19 +48,28 @@
           </div>
           <button data-page="Connections">Set up connections →</button>
         </div>
-        <article>
-          <div class="row">
-            <h3 id="month"></h3>
-            <button id="back" aria-label="Previous month">‹</button
+        <article class="calendarCard">
+          <div class="row toolbar">
+            <button id="back" aria-label="Previous period">‹</button
             ><button id="today">Today</button
-            ><button id="next" aria-label="Next month">›</button
-            ><button data-act="preview">Load preview</button>
+            ><button id="next" aria-label="Next period">›</button>
+            <h3 id="range"></h3>
+            <div class="switch">
+              <button id="week">Week</button><button id="day">Day</button>
+            </div>
+            <button id="hours">24 hours</button
+            ><button data-act="preview">Refresh</button>
           </div>
-          <p id="info">
-            Load a preview to see events in your saved sync window.
-          </p>
-          <div id="grid"></div>
-          <div id="agenda"></div>
+          <p id="info"></p>
+          <div id="planner">
+            <div class="scroll"><div id="grid"></div></div>
+            <div id="agenda" hidden></div>
+          </div>
+          <dialog id="detail">
+            <button id="closeDetail" aria-label="Close">×</button>
+            <h3 id="eventTitle"></h3>
+            <div id="eventText"></div>
+          </dialog>
         </article>
       </section>
       <section id="Connections" hidden>
@@ -86,6 +96,36 @@
           <button data-act="discover">Test & discover calendars</button>
           <div id="choices"></div>
           <button class="primary" data-act="save">Save selection</button>
+        </article>
+        <article>
+          <h3>Google SOCKS5 proxy</h3>
+          <p>
+            Routes Google Calendar and OAuth token requests through SOCKS5 with
+            remote DNS. Zimbra and browser sign-in keep their own network
+            settings.
+          </p>
+          <label
+            ><input id="proxyEnabled" type="checkbox" /> Enable proxy</label
+          >
+          <div class="fields">
+            <label
+              >SOCKS5 URL<input
+                id="googleProxy"
+                type="password"
+                autocomplete="new-password"
+                placeholder="socks5://127.0.0.1:1080"
+            /></label>
+          </div>
+          <p>
+            Optional authentication uses socks5://user:password@host:port.
+            Percent-encode special characters. The URL is saved locally,
+            unencrypted.
+          </p>
+          <label
+            ><input id="forgetProxy" type="checkbox" /> Clear saved proxy and
+            disable</label
+          >
+          <button data-act="save">Save proxy</button>
         </article>
         <article>
           <h3>Google Calendar</h3>

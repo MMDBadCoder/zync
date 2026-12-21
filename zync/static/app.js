@@ -13,7 +13,10 @@ if (location.hash) {
 }
 let config,
   events = [],
-  month,
+  mode = "week",
+  full = false,
+  busy = false,
+  loaded = null,
   chosen = "",
   dirty = false;
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -38,7 +41,7 @@ function check(parent, id, text, value, checked = false) {
   l.append(i, " " + text);
   $(parent).append(l);
 }
-weekdays.forEach((v, i) => check("days", "d" + i, v, i));
+[5, 6, 0, 1, 2, 3, 4].forEach((i) => check("days", "d" + i, weekdays[i], i));
 Object.entries(opts).forEach(([k, v]) => check("toggles", k, v, k));
 for (let z of Intl.supportedValuesOf?.("timeZone") || [])
   $("zones").append(node("option", z));
@@ -48,6 +51,8 @@ function page(name) {
     b.classList.toggle("active", b.dataset.page === name),
   );
   $("heading").textContent = name === "Fields" ? "Event fields" : name;
+  if (name === "Calendar" && config && config.selected.length && !dirty)
+    navigate(chosen);
   window.scrollTo(0, 0);
 }
 all("[data-page]").forEach((b) => (b.onclick = () => page(b.dataset.page)));
@@ -65,6 +70,11 @@ function fill(c) {
       ? "Saved ••••••"
       : "";
   }
+  $("googleProxy").value = "";
+  $("googleProxy").placeholder = c.hasProxy
+    ? "Saved ••••••"
+    : "socks5://127.0.0.1:1080";
+  $("forgetProxy").checked = false;
   $("file").value = "";
   weekdays.forEach((_, i) => ($("d" + i).checked = c.days.includes(i)));
   $("choices").replaceChildren();
@@ -81,7 +91,13 @@ function fill(c) {
 }
 function values() {
   let result = {};
-  for (let k of [...Object.keys(config), "password", "secret"]) {
+  for (let k of [
+    ...Object.keys(config),
+    "password",
+    "secret",
+    "googleProxy",
+    "forgetProxy",
+  ]) {
     let el = $(k);
     if (!el || !["INPUT", "SELECT"].includes(el.tagName)) continue;
     result[k] =
@@ -98,92 +114,248 @@ function values() {
 function day(d) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: config.zone }).format(d);
 }
-function key(d) {
+function shift(iso, n) {
+  const d = new Date(iso + "T00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
-function render() {
-  let today = day(new Date());
-  if (!month) month = new Date(today.slice(0, 7) + "-01T00:00:00Z");
-  $("month").textContent = month.toLocaleDateString("en", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-  let grid = $("grid");
-  grid.replaceChildren(...weekdays.map((w) => node("span", w)));
-  let cursor = new Date(month);
-  cursor.setUTCDate(1 - ((month.getUTCDay() + 6) % 7));
-  const agenda = $("agenda");
-  agenda.replaceChildren();
-  const list = events.map((e) => {
-    const time = e.start.dateTime;
-    return {
-      e,
-      from: e.start.date || day(new Date(time)),
-      to: day(
-        new Date(Date.parse(e.end.dateTime || e.end.date + "T00:00Z") - 1),
-      ),
-      label: time
-        ? new Date(time).toLocaleTimeString("en-GB", {
-            hour: "2-digit",
-            minute: "2-digit",
-            timeZone: config.zone,
-          })
-        : "All day",
-    };
-  });
-  for (let i = 0; i < 42; i++, cursor.setUTCDate(cursor.getUTCDate() + 1)) {
-    let date = key(cursor),
-      cell = node("button", cursor.getUTCDate());
-    cell.classList.toggle(
-      "other",
-      cursor.getUTCMonth() !== month.getUTCMonth(),
-    );
-    cell.classList.toggle("now", date === today);
-    cell.classList.toggle("chosen", date === chosen);
-    let matches = list.filter(
-      (x) =>
-        x.from <= date && (x.e.end.date ? date < x.e.end.date : date <= x.to),
-    );
-    matches
-      .slice(0, 2)
-      .forEach((x) => cell.append(node("em", x.label + " " + x.e.summary)));
-    if (matches.length > 2) cell.append("+" + (matches.length - 2) + " more");
-    cell.onclick = () => {
-      chosen = date;
-      render();
-      agenda.scrollIntoView({ block: "nearest" });
-    };
-    if (date === chosen) {
-      agenda.append(node("h3", date + " · " + matches.length + " events"));
-      matches.forEach((x) =>
-        agenda.append(
-          node(
-            "div",
-            [x.label + "  " + x.e.summary, x.e.location, x.e.description]
-              .filter(Boolean)
-              .join("\n"),
-            "entry",
-          ),
-        ),
-      );
-    }
-    grid.append(cell);
-  }
+function saturday(iso) {
+  return shift(iso, -((new Date(iso + "T00:00Z").getUTCDay() + 1) % 7));
 }
-$("back").onclick = () => {
-  month.setUTCMonth(month.getUTCMonth() - 1);
+function formatDate(iso, opts, persian = true) {
+  return new Intl.DateTimeFormat(persian ? "en-u-ca-persian" : "en-GB", {
+    timeZone: "UTC",
+    ...opts,
+  }).format(new Date(iso + "T00:00Z"));
+}
+const jalali = (d) =>
+  formatDate(d, { month: "long", day: "numeric", year: "numeric" }).replace(
+    / AP$/,
+    "",
+  );
+const gregorian = (d) =>
+  formatDate(d, { month: "short", day: "numeric" }, false);
+const hhmm = (m) =>
+  String(Math.floor(m / 60)).padStart(2, "0") +
+  ":" +
+  String(m % 60).padStart(2, "0");
+function localTime(instant) {
+  const date = new Date(instant);
+  const time = date.toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: config.zone,
+  });
+  return {
+    iso: day(date),
+    minute: Number(time.slice(0, 2)) * 60 + Number(time.slice(3)),
+  };
+}
+function segments(d) {
+  const result = [];
+  events.forEach((event, index) => {
+    if (event.start.date) {
+      if (event.start.date <= d && d < event.end.date)
+        result.push({ event, index, all: true, label: "All day", start: -1 });
+      return;
+    }
+    const a = localTime(event.start.dateTime),
+      b = localTime(event.end.dateTime);
+    if (d < a.iso || d > b.iso || (d === b.iso && !b.minute)) return;
+    const start = d === a.iso ? a.minute : 0,
+      end = d === b.iso ? b.minute : 1440;
+    result.push({
+      event,
+      index,
+      start,
+      end: Math.max(end, start + 1),
+      label: hhmm(start) + "–" + hhmm(end),
+    });
+  });
+  return result.sort((a, b) => a.start - b.start || b.end - a.end);
+}
+// Assign side-by-side lanes only within a connected group of overlapping blocks.
+function arrange(items) {
+  let active = [],
+    group = [],
+    max = 0;
+  function flush() {
+    for (const item of group) item.width = 100 / max;
+    group = [];
+    max = 0;
+  }
+  for (const item of items) {
+    active = active.filter((x) => x.visualEnd > item.start);
+    if (!active.length) flush();
+    let lane = 0;
+    while (active.some((x) => x.lane === lane)) lane++;
+    item.lane = lane;
+    item.visualEnd = Math.min(1440, Math.max(item.end, item.start + 25));
+    active.push(item);
+    group.push(item);
+    max = Math.max(max, lane + 1);
+  }
+  flush();
+}
+function card(item, d, kind) {
+  const { event: e, label, index } = item;
+  const button = node("button", "", kind + " hue" + (index % 4));
+  button.title = label + " · " + e.summary;
+  button.setAttribute("aria-label", button.title);
+  button.append(node("span", e.summary));
+  if (!item.all || kind === "agendaItem") button.append(node("small", label));
+  button.onclick = () => {
+    $("eventTitle").textContent = e.summary;
+    $("eventText").textContent = [
+      jalali(d) + " · " + gregorian(d),
+      label + " · " + config.zone,
+      e.location,
+      e.description,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    $("detail").showModal();
+  };
+  return button;
+}
+function drawClock() {
+  $("nowLine")?.remove();
+  if (!config) return;
+  const now = localTime(Date.now()),
+    column = $("col-" + now.iso);
+  if (!column) return;
+  const start = Number(column.dataset.start),
+    end = Number(column.dataset.end);
+  if (now.minute < start || now.minute >= end) return;
+  const line = node("div", "");
+  line.id = "nowLine";
+  line.style.top = ((now.minute - start) * 100) / (end - start) + "%";
+  column.append(line);
+}
+setInterval(drawClock, 30000);
+function render() {
+  const today = day(new Date());
+  if (!chosen) chosen = today;
+  const first = mode === "week" ? saturday(chosen) : chosen;
+  const dates = Array.from({ length: mode === "week" ? 7 : 1 }, (_, i) =>
+    shift(first, i),
+  );
+  const groups = dates.map(segments);
+  const timed = groups.flat().filter((x) => !x.all);
+  const begin = full
+    ? 0
+    : Math.min(8, ...timed.map((x) => Math.floor(x.start / 60)));
+  const finish = full
+    ? 24
+    : Math.max(18, ...timed.map((x) => Math.ceil(x.end / 60)));
+  $("range").textContent =
+    jalali(first) + (mode === "week" ? " – " + jalali(dates[6]) : "");
+  $("info").textContent =
+    config.zone +
+    "   ·   " +
+    (loaded === saturday(chosen)
+      ? new Set(groups.flat().map((x) => x.index)).size +
+        " events   ·   Zimbra preview"
+      : "No preview loaded");
+  for (const name of ["week", "day"])
+    $(name).setAttribute("aria-pressed", mode === name);
+  $("hours").textContent = full ? "Fit events" : "24 hours";
+  const grid = $("grid"),
+    agenda = $("agenda");
+  grid.replaceChildren();
+  agenda.replaceChildren();
+  $("planner").classList.toggle("single", mode === "day");
+  agenda.hidden = mode !== "day";
+  if (mode === "day") {
+    agenda.append(
+      node("h3", "Day plan"),
+      node("p", groups[0].length + " events"),
+    );
+    groups[0].forEach((x) => agenda.append(card(x, first, "agendaItem")));
+  }
+  grid.style.setProperty("--span", full ? 10 : finish - begin);
+  grid.style.gridTemplateColumns =
+    "54px repeat(" + dates.length + ",minmax(0,1fr))";
+  grid.append(node("div", "Hour", "axis"));
+  dates.forEach((d, i) => {
+    const head = node(
+      "button",
+      "",
+      "dayHead" + (d === today ? " current" : ""),
+    );
+    head.append(
+      node(
+        "span",
+        formatDate(d, { weekday: "short" }) +
+          " " +
+          formatDate(d, { day: "numeric" }),
+      ),
+      node("small", gregorian(d)),
+    );
+    head.title = "View " + jalali(d);
+    head.onclick = () => navigate(d, "day");
+    grid.append(head);
+  });
+  grid.append(node("div", "All day", "axis"));
+  dates.forEach((d, i) => {
+    const row = node("div", "", "allDay");
+    groups[i]
+      .filter((x) => x.all)
+      .forEach((x) => row.append(card(x, d, "banner")));
+    grid.append(row);
+  });
+  const time = node("div", "", "ticks");
+  for (let h = begin; h < finish; h++) time.append(node("div", hhmm(h * 60)));
+  grid.append(time);
+  dates.forEach((d, i) => {
+    const col = node("div", "", "timeCol" + (d === today ? " current" : ""));
+    col.id = "col-" + d;
+    col.dataset.start = begin * 60;
+    col.dataset.end = finish * 60;
+    const blocks = groups[i].filter((x) => !x.all);
+    arrange(blocks);
+    for (const item of blocks) {
+      const b = card(item, d, "block");
+      b.style.left = "calc(" + item.lane * item.width + "% + 2px)";
+      b.style.width = "calc(" + item.width + "% - 4px)";
+      b.style.top =
+        ((item.start - begin * 60) * 100) / ((finish - begin) * 60) + "%";
+      b.style.height =
+        "calc(" +
+        ((item.visualEnd - item.start) * 100) / ((finish - begin) * 60) +
+        "% - 1px)";
+      col.append(b);
+    }
+    grid.append(col);
+  });
+  drawClock();
+}
+function navigate(date, view = mode) {
+  if (!config || busy) return;
+  if (dirty) {
+    $("notice").textContent = "Save changes before navigating.";
+    return;
+  }
+  mode = view;
+  chosen = date;
+  if (loaded !== saturday(date)) {
+    events = [];
+    loaded = null;
+    render();
+    if (config.selected.length) api("preview");
+  } else render();
+}
+$("week").onclick = () => navigate(chosen, "week");
+$("day").onclick = () => navigate(chosen, "day");
+$("back").onclick = () => navigate(shift(chosen, mode === "week" ? -7 : -1));
+$("next").onclick = () => navigate(shift(chosen, mode === "week" ? 7 : 1));
+$("today").onclick = () => navigate(day(new Date()));
+$("hours").onclick = () => {
+  full = !full;
   render();
 };
-$("next").onclick = () => {
-  month.setUTCMonth(month.getUTCMonth() + 1);
-  render();
-};
-$("today").onclick = () => {
-  month = null;
-  chosen = day(new Date());
-  render();
-};
+$("closeDetail").onclick = () => $("detail").close();
 $("file").onchange = async () => {
   try {
     let json = JSON.parse(await $("file").files[0].text()).installed;
@@ -213,7 +385,9 @@ async function api(action) {
     !confirm("Apply saved settings to the Zync Google calendar now?")
   )
     return;
-  let body = saving ? values() : {};
+  if (busy) return;
+  busy = true;
+  let body = saving ? values() : action === "preview" ? { date: chosen } : {};
   all("button,input,select").forEach((b) => (b.disabled = true));
   $("notice").textContent = "Working…";
   try {
@@ -242,33 +416,24 @@ async function api(action) {
     if (!data.history.length) $("history").textContent = "No syncs yet.";
     if (saving || action === "state") {
       events = [];
-      $("info").textContent =
-        "Load a preview to see events in your saved sync window.";
+      loaded = null;
+      chosen = day(new Date());
     }
     if (data.events) {
-      events = data.events.sort((a, b) =>
-        (a.start.date || a.start.dateTime).localeCompare(
-          b.start.date || b.start.dateTime,
-        ),
-      );
-      $("info").textContent =
-        events.length +
-        " events · " +
-        config.zone +
-        " · " +
-        config.past +
-        " days back, today and " +
-        config.future +
-        " days ahead";
+      events = data.events;
+      loaded = data.week;
     }
     render();
     $("notice").textContent = data.message || (saving ? "Settings saved." : "");
   } catch (e) {
     $("notice").textContent = e.message;
   } finally {
+    busy = false;
     all("button,input,select").forEach((b) => (b.disabled = false));
   }
 }
 all("[data-act]").forEach((b) => (b.onclick = () => api(b.dataset.act)));
 page("Calendar");
-api("state");
+api("state").then(() => {
+  if (config?.selected.length) navigate(chosen);
+});

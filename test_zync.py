@@ -11,6 +11,7 @@ from zync import web as w
 
 URL = "https://mail.example/dav/me/Calendar/"
 C = g.DEFAULT | dict(
+    zone="UTC",
     url="https://mail.example",
     user="me",
     password="test-password",
@@ -232,7 +233,7 @@ def scenario(db, monkeypatch):
     remote = {"personal": {"id": "personal", "summary": "Mine"}}
     writes = []
 
-    def google(access, method, path, body=None, params=None, etag=None):
+    def google(c, access, method, path, body=None, params=None, etag=None):
         assert path.startswith("/dedicated/events")
         if method == "GET":
             return dict(items=list(remote.values()))
@@ -398,7 +399,7 @@ def test_pending_insert(scenario, monkeypatch):
 
     def flaky(*args, **kwargs):
         result = original(*args, **kwargs)
-        if args[1] == "POST":
+        if args[2] == "POST":
             raise TimeoutError
         return result
 
@@ -446,7 +447,7 @@ def test_google_access_error(monkeypatch, reason, expected):
     monkeypatch.setattr(g.requests, "request", lambda *a, **kw: reply)
     monkeypatch.setattr(g.time, "sleep", lambda delay: pytest.fail("unexpected retry"))
     with pytest.raises(s.Problem) as ex:
-        g.google("sensitive", "GET", "/sensitive/events")
+        g.google(C, "sensitive", "GET", "/sensitive/events")
     message = str(ex.value)
     assert (
         "list events" in message
@@ -466,7 +467,7 @@ def test_google_throttle(monkeypatch, status, reason):
     delays = []
     monkeypatch.setattr(g.requests, "request", lambda *a, **kw: next(replies))
     monkeypatch.setattr(g.time, "sleep", delays.append)
-    assert g.google("secret", "POST", "/target/events") == {"id": "ok"}
+    assert g.google(C, "secret", "POST", "/target/events") == {"id": "ok"}
     assert len(delays) == 2 and 1 <= delays[0] < 2 <= delays[1] < 3
 
 
@@ -478,11 +479,11 @@ def test_google_retry_cap(monkeypatch):
     monkeypatch.setattr(g.requests, "request", lambda *a, **kw: error)
     monkeypatch.setattr(g.time, "sleep", delays.append)
     with pytest.raises(s.Problem, match="create calendar"):
-        g.google("secret", "POST")
+        g.google(C, "secret", "POST")
     assert len(delays) == 3
     error.headers["Retry-After"] = "120"
     with pytest.raises(s.Problem):
-        g.google("secret", "POST")
+        g.google(C, "secret", "POST")
     assert len(delays) == 3
 
 
@@ -495,5 +496,5 @@ def test_google_unknown(monkeypatch, payload):
         g.requests, "request", lambda *a, **kw: provider_response(403, payload)
     )
     with pytest.raises(s.Problem) as ex:
-        g.google("secret", "PATCH", "/private/events/private")
+        g.google(C, "secret", "PATCH", "/private/events/private")
     assert "update event" in str(ex.value) and "private" not in str(ex.value)

@@ -23,9 +23,11 @@ DEFAULT = dict(
     calendars={},
     client="",
     secret="",
+    proxyEnabled=False,
+    googleProxy="",
     refresh="",
     target="",
-    zone="UTC",
+    zone="Asia/Tehran",
     past=7,
     future=30,
     interval=15,
@@ -106,6 +108,7 @@ def validate(c):
                 raise ValueError
     except (ValueError, KeyError):
         raise Problem("Check time zone and schedule hours.")
+    google_proxies(c)
     c["url"] = c["url"].strip().rstrip("/")
     if c["url"]:
         origin(c["url"])
@@ -131,12 +134,55 @@ def scheduled(c, now):
     )
 
 
+def google_proxies(c):
+    value = c["googleProxy"]
+    if not value and not c["proxyEnabled"]:
+        return {}
+    try:
+        p = urlsplit(value)
+        if (
+            p.scheme not in ("socks5", "socks5h")
+            or not p.hostname
+            or not p.port
+            or p.path
+            or p.query
+            or p.fragment
+            or any(ch.isspace() or ord(ch) < 32 or ch in "?#\\" for ch in value)
+            or (
+                "@" in p.netloc
+                and (not p.username or not p.password or p.netloc.count("@") != 1)
+            )
+        ):
+            raise ValueError
+    except ValueError:
+        raise Problem(
+            "Use socks5://host:port or socks5://user:password@host:port."
+        ) from None
+    # Resolve Google names at the proxy. This mapping never reaches CalDAV.
+    return {"https": "socks5h://" + p.netloc} if c["proxyEnabled"] else {}
+
+
+def google_request(c, method, url, **kwargs):
+    proxies = google_proxies(c)
+    try:
+        return requests.request(
+            method, url, proxies=proxies, allow_redirects=False, **kwargs
+        )
+    except requests.RequestException:
+        if proxies:
+            raise Problem(
+                "Google connection through SOCKS5 failed. Check the proxy, credentials and TLS settings."
+            ) from None
+        raise
+
+
 def token(c, **fields):
-    r = requests.post(
+    r = google_request(
+        c,
+        "POST",
         TOKEN,
         data=dict(client_id=c["client"], client_secret=c["secret"], **fields),
         timeout=25,
-        allow_redirects=False,
     )
     if r.status_code != 200:
         raise Problem(
@@ -210,19 +256,19 @@ def google_failure(status, method, path, reason):
     )
 
 
-def google(access, method, path="", body=None, params=None, etag=None):
+def google(c, access, method, path="", body=None, params=None, etag=None):
     headers = {"Authorization": "Bearer " + access}
     if etag:
         headers["If-Match"] = etag
     for attempt in range(4):
-        r = requests.request(
+        r = google_request(
+            c,
             method,
             API + path,
             headers=headers,
             json=body,
             params=params,
             timeout=30,
-            allow_redirects=False,
         )
         if r.status_code == 204:
             return {}
@@ -264,7 +310,7 @@ def sync(db, c, dry=False):
     current = {}
     params = dict(maxResults=2500, privateExtendedProperty="zyncScope=" + scope)
     while True:
-        page = google(access, "GET", path, params=params)
+        page = google(c, access, "GET", path, params=params)
         for item in page["items"]:
             meta = item.get("extendedProperties", {}).get("private", {})
             if meta.get("zyncScope") != scope or not meta.get("zyncKey"):
@@ -332,7 +378,7 @@ def sync(db, c, dry=False):
             dest = path + "/" + eid
             opts = {"sendUpdates": "none"}
             if op == "removed":
-                google(access, "DELETE", dest, params=opts, etag=obj["etag"])
+                google(c, access, "DELETE", dest, params=opts, etag=obj["etag"])
                 db.execute("delete from mapping where k=?", (mk,))
                 continue
             h = digest(body)
@@ -345,9 +391,9 @@ def sync(db, c, dry=False):
                 db.execute(
                     "insert or replace into mapping values(?,?,NULL,?)", (mk, eid, h)
                 )
-                out = google(access, "POST", path, payload | {"id": eid}, opts)
+                out = google(c, access, "POST", path, payload | {"id": eid}, opts)
             else:
-                out = google(access, "PATCH", dest, payload, opts, obj["etag"])
+                out = google(c, access, "PATCH", dest, payload, opts, obj["etag"])
             db.execute(
                 "insert or replace into mapping values(?,?,?,?)",
                 (mk, eid, out["etag"], h),
