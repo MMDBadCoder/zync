@@ -711,3 +711,14 @@ def test_enable_installs_worker(tmp_path, monkeypatch):
     )
     assert calls[0] == ["loginctl", "enable-linger"]
     assert calls[-1] == ["systemctl", "--user", "restart", "zync.service"]
+
+
+def test_tehran_default_and_saved_timezone(db):
+    config = g.load(db)
+    assert config["zone"] == "Asia/Tehran"
+    midnight, _ = s.bounds(
+        config | {"past": 0}, datetime(2026, 1, 1, 21, tzinfo=UTC)
+    )
+    assert midnight.isoformat() == "2026-01-02T00:00:00+03:30"
+    g.save(db, config | {"zone": "UTC"})
+    assert g.load(db)["zone"] == "UTC"
